@@ -24,24 +24,13 @@ __pycache__/
 app/storage/
 *.db
 
-# Multi-model review reports
-reviews/
 
-# Agent working notes: execution ledger and deferred milestone definitions.
-# Personal — goals, progress, session state. Keep them out of the repo.
-CLAUDE.md
-docs/
 
-# Local learning artifacts
-explainer-*.html
 
 # Logs
 logs/
 *.log
 
-# Parked / scratch
-old_code.py
-*.parked
 
 # Evaluation corpus: PDFs, their vision transcripts and chunks (licences forbid redistribution)
 evals/corpus/
