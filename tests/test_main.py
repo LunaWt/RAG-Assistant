@@ -1438,7 +1438,8 @@ async def test_task_cancelled_after_deletion(
         fake_generate_title
     )
     task = asyncio.create_task(async_client.post('/chat', json={'query': 'Whatever', 'session_id': session_id}))
-    await started.wait()
+    async with asyncio.timeout(2):
+        await started.wait()
     delete_session = await async_client.delete(
         f'/sessions/{session_id}',
     )
@@ -1477,7 +1478,8 @@ async def test_orphan_messages_deleted_with_session(
         fake_generate_title
     )
     task = asyncio.create_task(async_client.post('/chat', json={'query': 'Whatever', 'session_id': session_id}))
-    await started.wait()
+    async with asyncio.timeout(2):
+        await started.wait()
     delete_session = await async_client.delete(
                 f'/sessions/{session_id}',
         )
@@ -1534,10 +1536,12 @@ async def test_stop_and_retry_does_not_duplicate_messages(
     first = asyncio.create_task(
         async_client.post("/chat", json={"query": "Explain RoPE", "session_id": session_id})
     )
-    await first_started.wait()
+    async with asyncio.timeout(2):
+        await first_started.wait()
     stop_res = await async_client.post(f"/sessions/{session_id}/stop")
     assert stop_res.status_code == 200
-    await first
+    async with asyncio.timeout(2):
+        await first
 
     retry_res = await async_client.post(
         "/chat",
@@ -1582,7 +1586,8 @@ async def test_delete_cancels_background_title_before_rowid_reuse(
     monkeypatch.setattr(main_module, "generate_title", fake_generate_title)
 
     await async_client.post("/chat", json={"query": "Secret", "session_id": first_id})
-    await title_started.wait()
+    async with asyncio.timeout(2):
+        await title_started.wait()
 
     del_res = await async_client.delete(f"/sessions/{first_id}")
     assert del_res.status_code == 200

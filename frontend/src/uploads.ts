@@ -91,6 +91,7 @@ export type Uploads = {
 export function useUploads(onIndexed: () => void): Uploads {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const nextKey = useRef(0);
+  const inFlight = useRef<Set<number>>(new Set());
 
   const patch = (key: number, change: UploadPatch) =>
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...change } : u)));
@@ -109,12 +110,16 @@ export function useUploads(onIndexed: () => void): Uploads {
       setUploads((list) => [...list, ...rows]);
     },
     index: (upload) => {
+      if (inFlight.current.has(upload.key)) return;
       if (upload.phase !== 'selected' && upload.phase !== 'failed') return;
+      inFlight.current.add(upload.key);
       const report = (change: UploadPatch) => {
         patch(upload.key, change);
         if (change.phase === 'done') onIndexed();
       };
-      void runUpload(upload.file, report, upload.jobId);
+      void runUpload(upload.file, report, upload.jobId).finally(() => {
+        inFlight.current.delete(upload.key);
+      });
     },
     dismiss: (key) => setUploads((list) => list.filter((u) => u.key !== key)),
   };

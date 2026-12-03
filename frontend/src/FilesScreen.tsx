@@ -392,8 +392,12 @@ export function FilesScreen({
   const previewFile = selectedFile !== null ? (all.find((f) => f.name === selectedFile) ?? null) : null;
   const splitOpen = selectedFile !== null && (previewFile !== null || files.data !== null);
 
+  const deletingRef = useRef<string | null>(null);
+
   /** Yes on a row. A 404 means the file is already gone (another tab, an earlier request). */
   async function remove(name: string): Promise<void> {
+    if (deletingRef.current !== null) return;
+    deletingRef.current = name;
     setFailure(null)
     try {
       setDeleting(name)
@@ -407,12 +411,13 @@ export function FilesScreen({
         if (selectedRef.current === name) onSelectFile(null)
         files.reload()
       }
-      else if (error instanceof Error) {
-        setFailure({name: name, error: error.message})
+      else {
+        setFailure({name: name, error: error instanceof Error ? error.message : String(error)})
         files.reload()
       }
     }
     finally {
+      deletingRef.current = null;
       setDeleting(null)
       setConfirming(null)
     }

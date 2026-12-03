@@ -153,6 +153,7 @@ class VectorDB:
                 "pages": by_id[chunk_id][1].get("pages", []),
             }
             for chunk_id in page_ids
+            if chunk_id in by_id
         ]
 
     def get_documents(self, filename: str | None = None, limit: int | None = None):
