@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEvent } from './blocks';
+import { applyEvent, restoreMessages } from './blocks';
 import type { Block, ToolResult } from './types';
 
 const hit = { title: 'Docs', href: 'https://example.com/docs' };
@@ -68,5 +68,67 @@ describe('applyEvent', () => {
   it('leaves the timeline alone for control events', () => {
     const before: Block[] = [{ type: 'answer', text: 'Hi' }];
     expect(applyEvent(before, { type: 'done' })).toBe(before);
+  });
+});
+
+describe('restoreMessages', () => {
+  it('rebuilds user, thought, tool (with names/args/results), and answer blocks from GET /sessions/:id/messages', () => {
+    // Captured shape from GET /sessions/5/messages (app/main.py).
+    const stored = [
+      {
+        id: 13,
+        role: 'user',
+        blocks: [{ type: 'user-query', content: 'Explain Figure 2' }],
+      },
+      {
+        id: 14,
+        role: 'assistant',
+        blocks: [
+          { type: 'thought', content: 'Searching the paper' },
+          {
+            type: 'tool',
+            content: JSON.stringify({
+              names: ['search_knowledge_base'],
+              args: [{ filename: '2604.09258v2.pdf', query: 'Figure 2' }],
+              results: [{ status: 'ok', hits: [{ title: '2604.09258v2.pdf', snippet: 'curve L1' }] }],
+            }),
+          },
+          { type: 'answer', content: 'L1 is blue.' },
+        ],
+      },
+    ];
+
+    expect(restoreMessages(stored)).toEqual([
+      { role: 'user', content: 'Explain Figure 2' },
+      {
+        role: 'assistant',
+        blocks: [
+          { type: 'thought', text: 'Searching the paper' },
+          {
+            type: 'tool',
+            names: ['search_knowledge_base'],
+            args: [{ filename: '2604.09258v2.pdf', query: 'Figure 2' }],
+            results: [{ status: 'ok', hits: [{ title: '2604.09258v2.pdf', snippet: 'curve L1' }] }],
+          },
+          { type: 'answer', text: 'L1 is blue.' },
+        ],
+      },
+    ]);
+  });
+
+  it('skips malformed tool JSON without dropping the rest of the assistant message', () => {
+    const stored = [
+      {
+        id: 1,
+        role: 'assistant',
+        blocks: [
+          { type: 'tool', content: '{not-json' },
+          { type: 'answer', content: 'Still readable' },
+        ],
+      },
+    ];
+    expect(restoreMessages(stored)).toEqual([
+      { role: 'assistant', blocks: [{ type: 'answer', text: 'Still readable' }] },
+    ]);
   });
 });

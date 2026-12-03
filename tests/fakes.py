@@ -37,10 +37,14 @@ def chunk(
     content: str | None = None,
     reasoning: str | None = None,
     tool_calls: list[SimpleNamespace] | None = None,
+    extra_content: dict | None = None,
 ) -> SimpleNamespace:
     """One streamed chunk, shaped like an OpenAI ChatCompletionChunk."""
     delta = SimpleNamespace(
-        content=content, reasoning_content=reasoning, tool_calls=tool_calls
+        content=content,
+        reasoning_content=reasoning,
+        tool_calls=tool_calls,
+        extra_content=extra_content,
     )
     return SimpleNamespace(
         choices=[SimpleNamespace(delta=delta, finish_reason=None)]

@@ -187,20 +187,24 @@ def test_empty_history_returns_empty_list():
     assert to_messages(None) == []
 
 
-def test_an_earlier_answer_is_replayed_without_its_thoughts():
-    call = {"id": "c1", "type": "function", "function": {"name": "calculator", "arguments": "{}"}}
+def test_an_earlier_answer_is_replayed_with_its_thoughts_and_signatures():
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "calculator", "arguments": "{}"},
+        "extra_content": {"google": {"thought_signature": "sig_call"}},
+    }
     context = [
         {"role": "assistant", "content": "<thought>need math</thought>", "tool_calls": [call]},
         {"role": "tool", "tool_call_id": "c1", "content": "4"},
-        {"role": "assistant", "content": "<thought>loop\nloop</thought>"},
-        {"role": "assistant", "content": "<thought>ok</thought>It is 4.<thought>cut off by max_t"},
+        {
+            "role": "assistant",
+            "content": "<thought>ok</thought>It is 4.",
+            "extra_content": {"google": {"thought_signature": "sig_text"}},
+        },
     ]
 
-    assert to_messages([{"role": "assistant", "context": context}]) == [
-        {"role": "assistant", "content": None, "tool_calls": [call]},
-        {"role": "tool", "tool_call_id": "c1", "content": "4"},
-        {"role": "assistant", "content": "It is 4."},
-    ]
+    assert to_messages([{"role": "assistant", "context": context}]) == context
 
 
 @pytest.mark.asyncio
@@ -562,26 +566,34 @@ async def test_whole_tool_calls_without_an_index_stay_separate(
 @pytest.mark.asyncio
 async def test_thinking_tagged_in_the_content_is_a_thought(monkeypatch: pytest.MonkeyPatch):
     """Gemma's <thought> text is shown as reasoning, not as the answer, also when a marker
-    arrives cut across two chunks; the model gets it back with the call's signature."""
-    signature = {"google": {"thought_signature": "EiYK"}}
+    arrives cut across two chunks; both the tool call's and the plain-text answer's
+    thought_signature (ignoring per-chunk thought=True markers) survive in context and replay."""
+    call_signature = {"google": {"thought_signature": "EiYK"}}
+    answer_signature = {"google": {"thought_signature": "EmAK"}}
+    thought_marker = {"google": {"thought": True}}
     client = ScriptedClient(
         turns=[
             [
-                text_chunk("<thou"),
-                text_chunk("ght>need the"),
-                text_chunk(" calculator\n"),
-                text_chunk("</thought>"),
+                chunk(content="<thou", extra_content=thought_marker),
+                chunk(content="ght>need the", extra_content=thought_marker),
+                chunk(content=" calculator\n", extra_content=thought_marker),
+                chunk(content="</thought>", extra_content=thought_marker),
                 chunk(tool_calls=[call_fragment(
                     id="call_0", name="calculator", arguments='{"expression": "2 + 2"}',
-                    extra_content=signature,
+                    extra_content=call_signature,
                 )]),
             ],
-            [text_chunk("<thought>got 4\n</th"), text_chunk("ought>2 + 2 = 4")],
+            [
+                chunk(content="<thought>got 4\n</th", extra_content=thought_marker),
+                chunk(content="ought>2 + 2 = 4", extra_content=answer_signature),
+            ],
+            [text_chunk("Done")],
         ]
     )
     install_client(monkeypatch, client)
 
-    events = [event async for event in agent_module.agent_loop("Посчитай")]
+    context: list[dict] = []
+    events = [event async for event in agent_module.agent_loop("Посчитай", context=context)]
 
     assert [e for e in events if e["type"] in ("thought_delta", "text_delta")] == [
         {"type": "thought_delta", "text": "need the"},
@@ -590,9 +602,34 @@ async def test_thinking_tagged_in_the_content_is_a_thought(monkeypatch: pytest.M
         {"type": "text_delta", "text": "2 + 2 = 4"},
     ]
     assistant_turn = client.sent[1][-2]
-    assert assistant_turn["role"] == "assistant"
-    assert assistant_turn["content"] == "<thought>need the calculator\n</thought>"
-    assert assistant_turn["tool_calls"][0]["extra_content"] == signature
+    assert assistant_turn == {
+        "role": "assistant",
+        "content": "<thought>need the calculator\n</thought>",
+        "tool_calls": [
+            {
+                "id": "call_0",
+                "type": "function",
+                "function": {"name": "calculator", "arguments": '{"expression": "2 + 2"}'},
+                "extra_content": call_signature,
+            }
+        ],
+    }
+    assert context[-1] == {
+        "role": "assistant",
+        "content": "<thought>got 4\n</thought>2 + 2 = 4",
+        "extra_content": answer_signature,
+    }
+
+    history = [
+        {"role": "user", "content": "Посчитай"},
+        {"role": "assistant", "context": context},
+    ]
+    _ = [event async for event in agent_module.agent_loop("Дальше", history=history)]
+    assert client.sent[2][-2] == {
+        "role": "assistant",
+        "content": "<thought>got 4\n</thought>2 + 2 = 4",
+        "extra_content": answer_signature,
+    }
 
 
 @pytest.mark.asyncio

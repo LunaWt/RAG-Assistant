@@ -2,7 +2,6 @@ import asyncio
 import inspect
 import json
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,12 +118,17 @@ class Turn:
     text: str = ""
     raw: str = ""
     calls: dict[int, ToolCall] = field(default_factory=dict)
+    extra_content: dict | None = None
 
     def ordered(self) -> list[ToolCall]:
         return [self.calls[index] for index in sorted(self.calls)]
 
     def as_message(self) -> dict:
-        message: dict = {"role": "assistant", "content": self.raw or None}
+        message: dict = {
+            "role": "assistant",
+            "content": self.raw or None,
+            **({"extra_content": self.extra_content} if self.extra_content else {}),
+        }
         calls = self.ordered()
         if calls:
             message["tool_calls"] = [
@@ -297,12 +301,12 @@ def build_system_instruction() -> str:
 def to_messages(history: list[dict] | None) -> list[dict]:
     """Convert stored chat history into chat messages. Empty messages are skipped.
 
-    An answer with a stored context is replayed as it was sent, minus its thoughts.
+    An answer with a stored context is replayed as it was sent.
     """
     messages: list[dict] = []
     for msg in history or []:
         if msg.get("context"):
-            messages.extend(m for m in map(_without_thoughts, msg["context"]) if m)
+            messages.extend(msg["context"])
             continue
         text = _assistant_text(msg)
         if not text.strip():
@@ -310,24 +314,6 @@ def to_messages(history: list[dict] | None) -> list[dict]:
         role = "assistant" if msg.get("role") == "assistant" else "user"
         messages.append({"role": role, "content": text})
     return messages
-
-
-def _without_thoughts(message: dict) -> dict | None:
-    """The message without earlier answers' thoughts, or None when nothing else is left.
-
-    Temporary, while the answer model is Gemma 4 on the free tier (Luna, 1 Oct 2026): its
-    model card says to strip them between user turns, and one 51k-character thinking loop
-    kept in history made every later request larger than the 16 000 input-token per-minute
-    quota. The database keeps them; per-provider handling comes with the provider branches.
-    """
-    content = message.get("content")
-    if message.get("role") != "assistant" or not isinstance(content, str):
-        return message
-    # A thought cut off by max_tokens has no closing tag and runs to the end.
-    content = re.sub(r"<thought>.*?(?:</thought>|$)", "", content, flags=re.S).strip() or None
-    if content is None and not message.get("tool_calls"):
-        return None
-    return {**message, "content": content}
 
 
 def is_retryable(e: Exception) -> bool:
@@ -380,6 +366,9 @@ async def stream_turn(messages: list[dict], turn: Turn, use_tools: bool = True):
         )
         if reasoning:
             yield {"type": "thought_delta", "text": reasoning}
+        extra_content = getattr(delta, "extra_content", None)
+        if isinstance(extra_content, dict) and "thought_signature" in extra_content.get("google", {}):
+            turn.extra_content = extra_content
         raw.append(delta.content or "")
         rest = held + (delta.content or "")
         held = ""

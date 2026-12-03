@@ -32,11 +32,18 @@ export async function* streamChat(
   query: string,
   history: ChatMessage[],
   signal: AbortSignal,
+  options: { sessionId?: number | null; retry?: boolean } = {},
 ): AsyncGenerator<ChatEvent> {
+  const sessionId = options.sessionId ?? null;
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, history, session_id: null }),
+    body: JSON.stringify({
+      query,
+      history: sessionId !== null ? [] : history,
+      session_id: sessionId,
+      ...(options.retry ? { retry: true } : {}),
+    }),
     signal,
   });
   if (!response.ok) {

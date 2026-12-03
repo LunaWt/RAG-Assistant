@@ -1,9 +1,10 @@
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 import asyncio
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -57,6 +58,7 @@ async def async_engine(
 ) -> AsyncIterator[AsyncEngine]:
     test_db_path = tmp_path / "test.db"
     test_db = create_async_engine(f"sqlite+aiosqlite:///{test_db_path}")
+    db_module.enable_sqlite_foreign_keys(test_db.sync_engine)
 
     try:
         async with test_db.begin() as conn:
@@ -317,7 +319,7 @@ async def test_rename_session_success(
 
     assert resp.status_code == 200
     # surrounding whitespace is stripped by the endpoint, not by the client
-    assert resp.json() == {"id": chat_id, "title": "Про Калифорнию"}
+    assert resp.json() == {"id": chat_id, "title": "Про Калифорнию", "pinned": False}
 
     listed = await async_client.get("/sessions")
     assert [s["title"] for s in listed.json()] == ["Про Калифорнию"]
@@ -1032,7 +1034,7 @@ async def test_a_context_sent_by_the_client_never_reaches_the_model(
 
 
 @pytest.mark.asyncio
-async def test_a_database_from_before_context_gains_the_column_and_keeps_its_rows(
+async def test_an_old_database_gains_the_new_columns_and_keeps_its_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     path = tmp_path / "old.db"
@@ -1054,5 +1056,431 @@ async def test_a_database_from_before_context_gains_the_column_and_keeps_its_row
     with sqlite3.connect(path) as upgraded:
         columns = [row[1] for row in upgraded.execute("PRAGMA table_info(messages)")]
         rows = upgraded.execute("SELECT id, role, context FROM messages").fetchall()
+        sessions = upgraded.execute("SELECT id, title, pinned FROM sessions").fetchall()
     assert "context" in columns
     assert rows == [(1, "user", None)]
+    assert sessions == [(1, "old", 0)]
+
+
+@pytest.mark.asyncio
+async def test_pin_keeps_the_title_and_survives_the_listing(
+    async_client: AsyncClient,
+    chat_info: dict[str, Any],
+) -> None:
+    chat_id = chat_info["chat_id"]
+
+    pinned = await async_client.put(f"/sessions/{chat_id}", json={"pinned": True})
+
+    assert pinned.status_code == 200
+    assert pinned.json() == {"id": chat_id, "title": "Чатикс", "pinned": True}
+    listed = await async_client.get("/sessions")
+    assert [(s["title"], s["pinned"]) for s in listed.json()] == [("Чатикс", True)]
+
+    unpinned = await async_client.put(f"/sessions/{chat_id}", json={"pinned": False})
+    assert unpinned.json()["pinned"] is False
+
+
+@pytest.mark.asyncio
+async def test_sessions_list_by_latest_message_not_by_creation(
+    async_client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    day = datetime(2026, 10, 1, 12, 0)
+    async with session_factory() as db:
+        old_but_active = ChatSession(title="old, written in today", created_at=day)
+        old_but_active.messages = [
+            Message(role="user", created_at=day),
+            Message(role="user", created_at=day + timedelta(days=5)),
+        ]
+        newer_quiet = ChatSession(title="newer, quiet", created_at=day + timedelta(days=1))
+        newer_quiet.messages = [Message(role="user", created_at=day + timedelta(days=2))]
+        empty = ChatSession(title="empty", created_at=day + timedelta(days=3))
+        db.add_all([old_but_active, newer_quiet, empty])
+        await db.commit()
+
+    listed = (await async_client.get("/sessions")).json()
+
+    assert [s["title"] for s in listed] == ["old, written in today", "newer, quiet", "empty"]
+    assert datetime.fromisoformat(listed[0]["last_activity"]) == (
+        day + timedelta(days=5)
+    ).replace(tzinfo=timezone.utc)
+    # only messages count: created after the quiet one's last message, the empty one still
+    # goes last, with no activity at all
+    assert listed[2]["last_activity"] is None
+
+
+@pytest.mark.asyncio
+async def test_document_files_carry_type_size_and_upload_time_newest_first(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    fake_vector_db.add_document_to_db(["California"], "Old Report.PDF")
+    fake_vector_db.add_document_to_db(["Weather"], "notes.md")
+    fake_vector_db.add_document_to_db(["Neural"], "lost.docx")
+    (storage_dir / "Old Report.PDF").write_bytes(b"x" * 300)
+    (storage_dir / "notes.md").write_bytes(b"y" * 12)
+    os.utime(storage_dir / "Old Report.PDF", (1_760_000_000, 1_760_000_000))
+    os.utime(storage_dir / "notes.md", (1_760_100_000, 1_760_100_000))
+    (storage_dir / "chat.db").write_bytes(b"not a document")
+
+    resp = await async_client.get("/documents/files")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"files": [
+        {"name": "notes.md", "type": "md", "size": 12,
+         "uploaded_at": datetime.fromtimestamp(1_760_100_000, timezone.utc).isoformat()},
+        {"name": "Old Report.PDF", "type": "pdf", "size": 300,
+         "uploaded_at": datetime.fromtimestamp(1_760_000_000, timezone.utc).isoformat()},
+        # indexed, but its original is gone: still listed, last
+        {"name": "lost.docx", "type": "docx", "size": None, "uploaded_at": None},
+    ]}
+
+
+@pytest.mark.asyncio
+async def test_document_file_serves_pdf_inline_and_text_as_utf8(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    fake_vector_db.add_document_to_db(["California"], "report.pdf")
+    fake_vector_db.add_document_to_db(["Weather"], "заметки.md")
+    fake_vector_db.add_document_to_db(["Neural"], "table.xlsx")
+    (storage_dir / "report.pdf").write_bytes(b"%PDF-1.7 bytes")
+    (storage_dir / "заметки.md").write_text("# Погода", encoding="utf-8")
+    (storage_dir / "table.xlsx").write_bytes(b"PK zip")
+
+    pdf = await async_client.get("/documents/file", params={"filename": "report.pdf"})
+    md = await async_client.get("/documents/file", params={"filename": "заметки.md"})
+    xlsx = await async_client.get("/documents/file", params={"filename": "table.xlsx"})
+
+    assert pdf.content == b"%PDF-1.7 bytes"
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.headers["content-disposition"].startswith("inline")
+    assert md.text == "# Погода"
+    assert md.headers["content-type"] == "text/plain; charset=utf-8"
+    assert xlsx.headers["content-disposition"].startswith("attachment")
+
+
+@pytest.mark.asyncio
+async def test_document_file_serves_only_indexed_documents(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    """storage_dir also holds chat.db; a name that merely exists there is not a document."""
+    fake_vector_db.add_document_to_db(["California"], "report.pdf")
+    (storage_dir / "chat.db").write_bytes(b"every conversation")
+
+    for name in ("chat.db", "../documents/chat.db", "missing.pdf"):
+        resp = await async_client.get("/documents/file", params={"filename": name})
+        assert resp.status_code == 404, name
+        assert b"every conversation" not in resp.content
+
+    # indexed, but the original is not stored
+    resp = await async_client.get("/documents/file", params={"filename": "report.pdf"})
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_document_chunks_page_in_document_order(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+) -> None:
+    # 12 chunks: as strings, "chunk_10" sorts before "chunk_2", so order is checked past 10
+    texts = [f"part {i}" for i in range(12)]
+    pages = [[i // 4 + 1] for i in range(12)]
+    fake_vector_db.add_document_to_db(texts, "long.pdf", pages=pages)
+    fake_vector_db.add_document_to_db(["Neural"], "other.pdf")
+
+    first = await async_client.get(
+        "/documents/chunks", params={"filename": "long.pdf", "limit": 5}
+    )
+    rest = await async_client.get(
+        "/documents/chunks", params={"filename": "long.pdf", "offset": 5, "limit": 100}
+    )
+    past_end = await async_client.get(
+        "/documents/chunks", params={"filename": "long.pdf", "offset": 50}
+    )
+
+    assert first.status_code == 200
+    assert first.json()["total"] == 12
+    assert [c["text"] for c in first.json()["chunks"]] == texts[:5]
+    assert [c["index"] for c in rest.json()["chunks"]] == list(range(5, 12))
+    assert [c["text"] for c in rest.json()["chunks"]] == texts[5:]
+    assert rest.json()["chunks"][-1]["pages"] == [3]
+    assert past_end.json() == {"filename": "long.pdf", "total": 12, "offset": 50, "chunks": []}
+
+
+@pytest.mark.asyncio
+async def test_document_chunks_reject_unknown_documents_and_huge_pages(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+) -> None:
+    fake_vector_db.add_document_to_db(["California"], "report.pdf")
+
+    unknown = await async_client.get(
+        "/documents/chunks", params={"filename": "missing.pdf"}
+    )
+    huge = await async_client.get(
+        "/documents/chunks", params={"filename": "report.pdf", "limit": 101}
+    )
+
+    assert unknown.status_code == 404
+    assert huge.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_literal_plus_in_filename_round_trips_across_document_endpoints(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    name = "C++ notes.md"
+    fake_vector_db.add_document_to_db(["templates"], name)
+    (storage_dir / name).write_text("# C++\n", encoding="utf-8", newline="\n")
+
+    file_resp = await async_client.get("/documents/file", params={"filename": name})
+    text_resp = await async_client.get("/documents/file-text", params={"filename": name})
+    chunks_resp = await async_client.get("/documents/chunks", params={"filename": name})
+    del_resp = await async_client.delete("/documents", params={"filename": name})
+
+    assert file_resp.status_code == 200
+    assert text_resp.status_code == 200
+    assert text_resp.json()["content"] == "# C++\n"
+    assert chunks_resp.status_code == 200
+    assert del_resp.status_code == 200
+    assert del_resp.json()["filename"] == name
+
+
+@pytest.mark.asyncio
+async def test_document_file_text_paginates_on_newline_and_utf8_boundaries(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    # Multi-line Cyrillic markdown spanning multiple 1024-byte pages.
+    md_text = "".join(f"Строка {i}: немного текста для проверки разбиения.\n" for i in range(60))
+    fake_vector_db.add_document_to_db(["chunk"], "big.md")
+    (storage_dir / "big.md").write_text(md_text, encoding="utf-8", newline="\n")
+
+    # Single-line multi-byte UTF-8 without newlines crossing the exact 1024-byte mark.
+    no_nl = "Ж" * 600 + "🚀" * 300
+    fake_vector_db.add_document_to_db(["chunk"], "one-line.txt")
+    (storage_dir / "one-line.txt").write_text(no_nl, encoding="utf-8", newline="\n")
+
+    fake_vector_db.add_document_to_db(["chunk"], "paper.pdf")
+    (storage_dir / "paper.pdf").write_bytes(b"%PDF-1.7")
+
+    first = await async_client.get(
+        "/documents/file-text", params={"filename": "big.md", "page": 1, "page_size": 1024}
+    )
+    assert first.status_code == 200
+    body = first.json()
+    assert body["total_pages"] > 2
+    pages = [body["content"]]
+    for p in range(2, body["total_pages"] + 1):
+        resp = await async_client.get(
+            "/documents/file-text", params={"filename": "big.md", "page": p, "page_size": 1024}
+        )
+        assert resp.status_code == 200
+        pages.append(resp.json()["content"])
+    assert "".join(pages) == md_text
+    assert all(p.endswith("\n") for p in pages[:-1])
+
+    # Single-line UTF-8 preserves every multibyte codepoint verbatim.
+    s1 = await async_client.get(
+        "/documents/file-text", params={"filename": "one-line.txt", "page": 1, "page_size": 1024}
+    )
+    assert s1.status_code == 200
+    s_total = s1.json()["total_pages"]
+    assert s_total >= 2
+    rebuilt = [s1.json()["content"]]
+    for p in range(2, s_total + 1):
+        resp = await async_client.get(
+            "/documents/file-text", params={"filename": "one-line.txt", "page": p, "page_size": 1024}
+        )
+        assert resp.status_code == 200
+        rebuilt.append(resp.json()["content"])
+    assert "".join(rebuilt) == no_nl
+
+    # Rejects non-text and out-of-range page.
+    pdf_resp = await async_client.get("/documents/file-text", params={"filename": "paper.pdf"})
+    oob_resp = await async_client.get(
+        "/documents/file-text", params={"filename": "big.md", "page": body["total_pages"] + 1, "page_size": 1024}
+    )
+    assert pdf_resp.status_code == 415
+    assert oob_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_chat_retry_reuses_trailing_user_message_without_duplicating(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_histories: list[list[dict]] = []
+
+    async def fake_agent_loop(query: str, history: list[dict], context: list[dict] | None = None):
+        seen_histories.append(list(history))
+        if len(seen_histories) == 1:
+            yield {"type": "error", "message": "temporary outage"}
+            return
+        yield {"type": "text_delta", "text": "Recovered answer"}
+        yield {"type": "done"}
+
+    async def fake_title(query: str) -> str:
+        return "Retry test"
+
+    monkeypatch.setattr("app.main.agent_loop", fake_agent_loop)
+    monkeypatch.setattr("app.main.generate_title", fake_title)
+
+    created = await async_client.post("/sessions")
+    session_id = created.json()["id"]
+
+    first = await async_client.post(
+        "/chat", json={"query": "hello?", "session_id": session_id}
+    )
+    assert first.status_code == 200
+    assert '"error"' in first.text
+
+    second = await async_client.post(
+        "/chat", json={"query": "hello?", "session_id": session_id, "retry": True}
+    )
+    assert second.status_code == 200
+    assert "Recovered answer" in second.text
+
+    msgs = (await async_client.get(f"/sessions/{session_id}/messages")).json()["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert seen_histories == [[], []]
+
+
+@pytest.mark.asyncio
+async def test_user_title_stands_above_model_generated(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch
+): 
+    session_id = (await async_client.post('/sessions')).json()['id']
+    release_title = asyncio.Event()
+
+    async def fake_generate_title(query):
+        await release_title.wait()
+        return 'Fake title'
+
+    async def fake_agent_loop(query, history, context=None):
+        for event in [{'type': 'done'}]:
+            yield event
+
+    monkeypatch.setattr(
+        main_module,
+        'agent_loop',
+        fake_agent_loop
+    )
+    monkeypatch.setattr(
+        main_module,
+        'generate_title',
+        fake_generate_title
+    )
+    async with asyncio.timeout(2):
+        async with async_client.stream(
+            'POST',
+            '/chat',
+            json={'query': 'Whatever', 'session_id': session_id}
+        ) as response:
+            async for _ in response.aiter_lines():
+                pass
+
+    set_title = await async_client.put(
+        f"/sessions/{session_id}",
+        json={"title": "California"},
+    )
+    get_new_title = await async_client.get('/sessions')
+    assert get_new_title.json()[0]['title'] == 'California'
+
+    release_title.set()
+    async with asyncio.timeout(1):
+        await asyncio.gather(*main_module._background_tasks)
+
+    listed = (await async_client.get('/sessions')).json()
+    assert listed[0]['title'] == 'California'
+
+
+@pytest.mark.asyncio
+async def test_task_cancelled_after_deletion(
+        async_client: AsyncClient,
+        monkeypatch: pytest.MonkeyPatch
+    ):  
+    cancelled = False 
+    session_id = (await async_client.post('/sessions')).json()['id']
+    release = asyncio.Event()
+    started = asyncio.Event()
+    async def fake_generate_title(query):
+        return 'Fake title'
+
+    async def fake_agent_loop(query, history, context=None):
+        started.set()
+        try:
+            await release.wait()
+            for event in [{'type': 'text_delta', 'text': 'Hello'}, {'type': 'done'}]:
+                yield event
+        except asyncio.CancelledError:
+            nonlocal cancelled
+            cancelled = True
+        
+    monkeypatch.setattr(
+        main_module,
+        'agent_loop',
+        fake_agent_loop
+    )
+    monkeypatch.setattr(
+        main_module,
+        'generate_title',
+        fake_generate_title
+    )
+    task = asyncio.create_task(async_client.post('/chat', json={'query': 'Whatever', 'session_id': session_id}))
+    await started.wait()
+    delete_session = await async_client.delete(
+        f'/sessions/{session_id}',
+    )
+    async with asyncio.timeout(2):
+        await task
+    assert cancelled == True
+@pytest.mark.asyncio
+async def test_orphan_messages_deleted_with_session(
+    async_client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch
+):  
+    session_id = (await async_client.post('/sessions')).json()['id']
+    release = asyncio.Event()
+    started = asyncio.Event()
+    async def fake_generate_title(query):
+        return 'Fake title'
+
+    async def fake_agent_loop(query, history, context=None):
+        started.set()
+        try:
+            await release.wait()
+            for event in [{'type': 'text_delta', 'text': 'Hello'}, {'type': 'done'}]:
+                yield event
+        except asyncio.CancelledError:
+            pass
+    monkeypatch.setattr(
+        main_module,
+        'agent_loop',
+        fake_agent_loop
+    )
+    monkeypatch.setattr(
+        main_module,
+        'generate_title',
+        fake_generate_title
+    )
+    task = asyncio.create_task(async_client.post('/chat', json={'query': 'Whatever', 'session_id': session_id}))
+    await started.wait()
+    delete_session = await async_client.delete(
+                f'/sessions/{session_id}',
+        )
+    release.set()
+    await task
+    async with session_factory() as db:
+        result = (await db.scalars(select(Message).where(Message.session_id == session_id))).all()
+        assert result == []
