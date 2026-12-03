@@ -182,8 +182,21 @@ export function useChat({
         fail('The answer did not finish, so it was not kept.');
       } catch (failure) {
         if (aborts.current.get(sessionId) !== controller) return;
-        if (controller.signal.aborted) fail(null);
-        else fail(failure instanceof Error ? failure.message : String(failure));
+        if (controller.signal.aborted) {
+          fail(null);
+        } else if (failure instanceof HttpError && failure.status === 404) {
+          loadedIds.current.delete(sessionId);
+          patchSession(sessionId, (cur) => ({
+            ...cur,
+            live: null,
+            unanswered: null,
+            notFound: true,
+            loadError: 'Session not found.',
+          }));
+          callbacksRef.current.onSessionsChanged();
+        } else {
+          fail(failure instanceof Error ? failure.message : String(failure));
+        }
       } finally {
         if (aborts.current.get(sessionId) === controller) {
           aborts.current.delete(sessionId);
@@ -297,7 +310,9 @@ export function useChat({
       }
 
       const current = bySessionRef.current[sessionId];
-      if (!current || !current.loaded || current.loading || current.live !== null) return;
+      if (!current || !current.loaded || current.loading || current.live !== null || aborts.current.has(sessionId)) {
+        return;
+      }
       const isFirstMessage = current.messages.length === 0;
       setDrafts((prev) => ({ ...prev, [key]: '' }));
       patchSession(sessionId, (cur) => ({
@@ -313,7 +328,7 @@ export function useChat({
   const retry = useCallback(
     (sessionId: number) => {
       const current = bySessionRef.current[sessionId];
-      if (!current?.unanswered || current.live !== null) return;
+      if (!current?.unanswered || current.live !== null || aborts.current.has(sessionId)) return;
       void streamIntoSession(sessionId, current.unanswered.query, {
         retry: true,
         isFirstMessage: false,
@@ -324,6 +339,7 @@ export function useChat({
 
   const stop = useCallback((sessionId: number) => {
     aborts.current.get(sessionId)?.abort();
+    void fetch(`/api/sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
   }, []);
 
   /** Drops local cache/draft and cancels any active load or stream after a session is deleted. */

@@ -1,3 +1,4 @@
+import { HttpError } from './api';
 import type { ChatEvent, ChatMessage } from './types';
 
 /** One JSON object per line, reassembled across whatever chunk boundaries the network picks. */
@@ -47,7 +48,7 @@ export async function* streamChat(
     signal,
   });
   if (!response.ok) {
-    throw new Error(`POST /api/chat answered ${response.status}`);
+    throw new HttpError(response.status, `POST /api/chat answered ${response.status}`);
   }
   if (!response.body) {
     throw new Error('POST /api/chat answered without a body');

@@ -1265,7 +1265,7 @@ async def test_document_file_text_paginates_on_newline_and_utf8_boundaries(
     (storage_dir / "big.md").write_text(md_text, encoding="utf-8", newline="\n")
 
     # Single-line multi-byte UTF-8 without newlines crossing the exact 1024-byte mark.
-    no_nl = "Ж" * 600 + "🚀" * 300
+    no_nl = "x" + "Ж" * 600 + "🚀" * 300
     fake_vector_db.add_document_to_db(["chunk"], "one-line.txt")
     (storage_dir / "one-line.txt").write_text(no_nl, encoding="utf-8", newline="\n")
 
@@ -1425,6 +1425,7 @@ async def test_task_cancelled_after_deletion(
         except asyncio.CancelledError:
             nonlocal cancelled
             cancelled = True
+            raise
         
     monkeypatch.setattr(
         main_module,
@@ -1441,6 +1442,7 @@ async def test_task_cancelled_after_deletion(
     delete_session = await async_client.delete(
         f'/sessions/{session_id}',
     )
+    assert delete_session.status_code == 200
     async with asyncio.timeout(2):
         await task
     assert cancelled == True
@@ -1484,3 +1486,120 @@ async def test_orphan_messages_deleted_with_session(
     async with session_factory() as db:
         result = (await db.scalars(select(Message).where(Message.session_id == session_id))).all()
         assert result == []
+
+
+@pytest.mark.asyncio
+async def test_save_message_rejects_missing_session_and_fk_enforced(
+    async_client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    saved = await main_module.save_message(
+        999, "user", [{"type": "user-query", "content": "orphan"}]
+    )
+    assert saved is False
+    async with session_factory() as db:
+        pragma = (await db.execute(db_module.text("PRAGMA foreign_keys"))).scalar_one()
+        rows = (await db.scalars(select(Message).where(Message.session_id == 999))).all()
+    assert pragma == 1
+    assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_stop_and_retry_does_not_duplicate_messages(
+    async_client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_id = (await async_client.post("/sessions")).json()["id"]
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    calls = 0
+
+    async def fake_generate_title(query):
+        return "Title"
+
+    async def fake_agent_loop(query, history, context=None):
+        nonlocal calls
+        calls += 1
+        turn = calls
+        if turn == 1:
+            first_started.set()
+            await release_first.wait()
+        yield {"type": "text_delta", "text": f"Answer {turn}"}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(main_module, "agent_loop", fake_agent_loop)
+    monkeypatch.setattr(main_module, "generate_title", fake_generate_title)
+
+    first = asyncio.create_task(
+        async_client.post("/chat", json={"query": "Explain RoPE", "session_id": session_id})
+    )
+    await first_started.wait()
+    stop_res = await async_client.post(f"/sessions/{session_id}/stop")
+    assert stop_res.status_code == 200
+    await first
+
+    retry_res = await async_client.post(
+        "/chat",
+        json={"query": "Explain RoPE", "session_id": session_id, "retry": True},
+    )
+    assert retry_res.status_code == 200
+
+    async with session_factory() as db:
+        msgs = (
+            await db.scalars(
+                select(Message).where(Message.session_id == session_id).order_by(Message.id)
+            )
+        ).all()
+    assert [m.role for m in msgs] == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_delete_cancels_background_title_before_rowid_reuse(
+    async_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_id = (await async_client.post("/sessions")).json()["id"]
+    title_started = asyncio.Event()
+    release_title = asyncio.Event()
+    title_cancelled = False
+
+    async def fake_generate_title(query):
+        nonlocal title_cancelled
+        title_started.set()
+        try:
+            await release_title.wait()
+            return "Deleted Chat Secret Title"
+        except asyncio.CancelledError:
+            title_cancelled = True
+            raise
+
+    async def fake_agent_loop(query, history, context=None):
+        yield {"type": "text_delta", "text": "ok"}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(main_module, "agent_loop", fake_agent_loop)
+    monkeypatch.setattr(main_module, "generate_title", fake_generate_title)
+
+    await async_client.post("/chat", json={"query": "Secret", "session_id": first_id})
+    await title_started.wait()
+
+    del_res = await async_client.delete(f"/sessions/{first_id}")
+    assert del_res.status_code == 200
+    assert title_cancelled is True
+
+    second_id = (await async_client.post("/sessions")).json()["id"]
+    release_title.set()
+    if main_module._background_tasks:
+        await asyncio.gather(*list(main_module._background_tasks), return_exceptions=True)
+
+    listed = (await async_client.get("/sessions")).json()
+    assert listed == [
+        {
+            "id": second_id,
+            "title": "New chat",
+            "created_at": listed[0]["created_at"],
+            "pinned": False,
+            "last_activity": None,
+        }
+    ]

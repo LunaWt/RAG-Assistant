@@ -10,7 +10,7 @@ from urllib.parse import unquote_plus
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -480,14 +480,22 @@ async def rename_chat_session(
     return {"id": chat.id, "title": chat.title, "pinned": chat.pinned}
 
 
+@app.post("/sessions/{session_id}/stop")
+async def stop_chat_session(session_id: int):
+    await _cancel_session_tasks(session_id, include_title=False)
+    return {"status": "stopped", "id": session_id}
+
+
 @app.delete("/sessions/{session_id}")
 async def delete_chat_session(session_id: int, db: AsyncSession = Depends(get_db)):
     chat = await db.get(ChatSession, session_id)
     if chat is None:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-    for task in _session_tasks.pop(session_id, ()):
-        task.cancel()
-    await db.delete(chat)
+    await _cancel_session_tasks(session_id, include_title=True)
+    msg_ids = select(Message.id).where(Message.session_id == session_id)
+    await db.execute(delete(Block).where(Block.message_id.in_(msg_ids)))
+    await db.execute(delete(Message).where(Message.session_id == session_id))
+    await db.execute(delete(ChatSession).where(ChatSession.id == session_id))
     await db.commit()
     return {"status": "success", "id": session_id}
 
@@ -567,10 +575,10 @@ async def set_session_title(session_id: int, query: str) -> None:
 
 async def save_message(
     session_id: int, role: str, blocks: list[dict], context: list[dict] | None = None
-) -> None:
+) -> bool:
     async with SessionLocal() as db:
         if await db.get(ChatSession, session_id) is None:
-            return
+            return False
         db.add(
             Message(
                 session_id=session_id,
@@ -584,26 +592,45 @@ async def save_message(
         )
         try:
             await db.commit()
+            return True
         except IntegrityError:
             await db.rollback()
+            return False
 
 
 _background_tasks: set[asyncio.Task] = set()
 _session_tasks: dict[int, set[asyncio.Task]] = {}
+_session_title_tasks: dict[int, set[asyncio.Task]] = {}
 
 
-def _track_session_task(session_id: int, task: asyncio.Task) -> None:
-    tasks = _session_tasks.setdefault(session_id, set())
+def _track_task(
+    registry: dict[int, set[asyncio.Task]], session_id: int, task: asyncio.Task
+) -> None:
+    tasks = registry.setdefault(session_id, set())
     tasks.add(task)
 
     def _cleanup(done: asyncio.Task) -> None:
-        bucket = _session_tasks.get(session_id)
+        bucket = registry.get(session_id)
         if bucket is not None:
             bucket.discard(done)
             if not bucket:
-                _session_tasks.pop(session_id, None)
+                registry.pop(session_id, None)
 
     task.add_done_callback(_cleanup)
+
+
+def _track_session_task(session_id: int, task: asyncio.Task) -> None:
+    _track_task(_session_tasks, session_id, task)
+
+
+async def _cancel_session_tasks(session_id: int, *, include_title: bool = False) -> None:
+    tasks = list(_session_tasks.pop(session_id, ()))
+    if include_title:
+        tasks.extend(_session_title_tasks.pop(session_id, ()))
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def run_agent_to_queue(
@@ -640,6 +667,7 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
     # only from the database and never from what the client sends.
     history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
     if body.session_id is not None:
+        await _cancel_session_tasks(body.session_id, include_title=False)
         history = await load_history(body.session_id)
         if history is None:
             raise HTTPException(
@@ -656,9 +684,13 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
             # history (agent_loop appends `query`) and avoid storing a duplicate user row.
             history = history[:-1]
         else:
-            await save_message(
+            saved = await save_message(
                 body.session_id, "user", [{"type": "user-query", "content": body.query}]
             )
+            if not saved:
+                raise HTTPException(
+                    status_code=404, detail=f"Session not found: {body.session_id}"
+                )
             if (
                 not history
             ):  # was empty before this message → first message, title in background
@@ -667,6 +699,7 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
                 )
                 _background_tasks.add(title_task)
                 title_task.add_done_callback(_background_tasks.discard)
+                _track_task(_session_title_tasks, body.session_id, title_task)
 
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(

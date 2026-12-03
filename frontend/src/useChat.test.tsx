@@ -280,4 +280,27 @@ describe('useChat + ChatScreen sessions', () => {
     expect(screen.queryByText('Stopped.')).toBeNull();
     expect(screen.queryByText('Hello?')).toBeNull();
   });
+
+  it('transitions to notFound and refreshes sessions when POST /api/chat returns 404', async () => {
+    const onSessionsChanged = vi.fn();
+    vi.stubGlobal('fetch', (url: string) => {
+      if (url === '/api/sessions/5/messages') {
+        return Promise.resolve(json(200, { id: 5, title: 'Chat 5', messages: [] }));
+      }
+      if (url === '/api/chat') {
+        return Promise.resolve(json(404, { detail: 'Session not found: 5' }));
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(<Harness sessionId={5} onSessionsChanged={onSessionsChanged} onNavigateToSession={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'RAG Agent' })).toBeTruthy());
+
+    fireEvent.change(screen.getByPlaceholderText('Ask anything…'), { target: { value: 'Hello?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Session not found.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(onSessionsChanged).toHaveBeenCalledTimes(1);
+  });
 });

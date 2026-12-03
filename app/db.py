@@ -47,7 +47,7 @@ class Message(Base):
     __tablename__ = "messages"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    session_id: Mapped[int] = mapped_column(ForeignKey("sessions.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
     role: Mapped[str]  # 'user' | 'assistant'
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     # JSON list of what the model saw after the query, replayed as history (agent_loop).
@@ -65,7 +65,7 @@ class Block(Base):
     __tablename__ = "blocks"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id"))
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"))
     type: Mapped[str]  # 'thought' | 'tool' | 'answer' | 'user-query'
     content: Mapped[str] = mapped_column(Text)  # tool -> json {names, args, results: [{status, hits, error?}] by call index}
     position: Mapped[int]

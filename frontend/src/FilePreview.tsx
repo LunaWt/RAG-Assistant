@@ -422,7 +422,7 @@ export function FilePreview({
   }
 
   async function loadMoreChunks() {
-    if (loadingMore || totalChunks === null || chunks.length >= totalChunks) return;
+    if (moreAbort.current !== null || loadingMore || totalChunks === null || chunks.length >= totalChunks) return;
     const controller = new AbortController();
     moreAbort.current = controller;
     setLoadingMore(true);
@@ -538,8 +538,10 @@ export function FilePreview({
       );
     } else if (mode === 'preview') {
       textBody = (
-        <div className="prose" {...stylex.props(styles.proseBox)}>
-          <Markdown>{textPage?.content ?? ''}</Markdown>
+        <div {...stylex.props(styles.proseBox)}>
+          <div className="prose">
+            <Markdown>{textPage?.content ?? ''}</Markdown>
+          </div>
         </div>
       );
     } else if (mode === 'source') {
