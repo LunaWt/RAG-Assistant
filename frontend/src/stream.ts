@@ -1,3 +1,4 @@
+import { HttpError } from './api';
 import type { ChatEvent, ChatMessage } from './types';
 
 /** One JSON object per line, reassembled across whatever chunk boundaries the network picks. */
@@ -32,15 +33,22 @@ export async function* streamChat(
   query: string,
   history: ChatMessage[],
   signal: AbortSignal,
+  options: { sessionId?: number | null; retry?: boolean } = {},
 ): AsyncGenerator<ChatEvent> {
+  const sessionId = options.sessionId ?? null;
   const response = await fetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, history, session_id: null }),
+    body: JSON.stringify({
+      query,
+      history: sessionId !== null ? [] : history,
+      session_id: sessionId,
+      ...(options.retry ? { retry: true } : {}),
+    }),
     signal,
   });
   if (!response.ok) {
-    throw new Error(`POST /api/chat answered ${response.status}`);
+    throw new HttpError(response.status, `POST /api/chat answered ${response.status}`);
   }
   if (!response.body) {
     throw new Error('POST /api/chat answered without a body');

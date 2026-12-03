@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+version: 2
+language: en-US
+tone_instructions: >
+  Be direct, concrete, and concise. Lead with failure scenarios and exact file:line.
+  Skip praise, summaries of obvious changes, and stylistic bikeshedding.
+reviews:
+  profile: assertive
+  high_level_summary: true
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/package-lock.json"
+    - "!**/node_modules/**"
+    - "!storage/**"
+    - "!**/__pycache__/**"
+    - "!ui/app.py"
+  path_instructions:
+    - path: "app/**"
+      instructions: >
+        Check SQLite PRAGMA foreign_keys=ON and ON DELETE CASCADE / concurrent DELETE races,
+        asyncio task cancellation on stop/delete/retry without duplicating DB messages,
+        filename sanitization (literal '+' must survive; block traversal and non-indexed files),
+        and vision/LLM fallback error handling (distinguish ContentFiltered from transient 503).
+    - path: "frontend/**"
+      instructions: >
+        Check React <StrictMode> double-mount/abort safety, synchronous ref guards against
+        double-submit before React commits state, 404/cross-tab state transitions, StyleX
+        className spread overwrites, and no dangerouslySetInnerHTML or unvalidated href protocols.
+    - path: "tests/**"
+      instructions: >
+        Flag tautological or vacuous tests that would stay green if the underlying guard or
+        constraint were removed, and check for mocked-only coverage missing real boundaries.

@@ -126,6 +126,36 @@ class VectorDB:
         )
         return data.get("documents") or []
 
+    def document_chunks(
+        self, filename: str, offset: int = 0, limit: int = 20
+    ) -> tuple[int, list[dict]]:
+        """One page of a document's chunks in document order, and the document's chunk total.
+
+        Chroma's own offset follows its storage order, not the chunk number, so the ids are
+        sorted here first and only the requested page is fetched with its text.
+        """
+        ids = self.collection.get(where={"source": filename}, include=[]).get("ids") or []
+        ordered = sorted(ids, key=lambda chunk_id: int(chunk_id.rsplit("_chunk_", 1)[1]))
+        page_ids = ordered[offset : offset + limit]
+        if not page_ids:
+            return len(ordered), []
+        data = self.collection.get(ids=page_ids, include=["documents", "metadatas"])
+        by_id = {
+            chunk_id: (text, metadata or {})
+            for chunk_id, text, metadata in zip(
+                data["ids"], data["documents"], data["metadatas"]
+            )
+        }
+        return len(ordered), [
+            {
+                "index": int(chunk_id.rsplit("_chunk_", 1)[1]),
+                "text": by_id[chunk_id][0],
+                "pages": by_id[chunk_id][1].get("pages", []),
+            }
+            for chunk_id in page_ids
+            if chunk_id in by_id
+        ]
+
     def get_documents(self, filename: str | None = None, limit: int | None = None):
         if filename:
             return self.collection.get(

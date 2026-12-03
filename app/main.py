@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote_plus
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import select
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, model_validator
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -56,17 +57,80 @@ class ChatRequest(BaseModel):
     query: str
     history: list[dict] = []
     session_id: int | None = None
+    retry: bool = False
 
 
 class SessionUpdate(BaseModel):
-    title: str
+    title: str | None = None
+    pinned: bool | None = None
+
+    @model_validator(mode="after")
+    def changes_something(self):
+        if self.title is None and self.pinned is None:
+            raise ValueError("Send a title, pinned, or both")
+        return self
 
 
 def normalize_filename(raw: str | None) -> str:
-    """Decode multipart names: URL-encoding and '+' as spaces."""
+    """Decode legacy Streamlit query names: URL-encoding and '+' as spaces."""
     if not raw:
         raise ValueError("Missing filename")
     return Path(unquote_plus(raw, encoding="utf-8", errors="replace")).name
+
+
+def sanitize_filename(raw: str | None) -> str:
+    """Strip path traversal while keeping literal '+' and '%' intact."""
+    if not raw:
+        raise ValueError("Missing filename")
+    name = Path(raw.replace("\\", "/")).name
+    if not name or name in {".", ".."}:
+        raise ValueError("Missing filename")
+    return name
+
+
+TEXT_TYPES = {".txt", ".md"}
+DEFAULT_TEXT_PAGE_SIZE = 100 * 1024
+
+
+def _text_page_bounds(path: Path, page_size: int) -> list[tuple[int, int]]:
+    """Compute (start, end) byte ranges <= page_size aligned to newlines or UTF-8 boundaries."""
+    total_bytes = path.stat().st_size
+    if total_bytes == 0:
+        return [(0, 0)]
+    if total_bytes <= page_size:
+        return [(0, total_bytes)]
+
+    bounds: list[tuple[int, int]] = []
+    lookback = min(4096, page_size // 2)
+    with path.open("rb") as f:
+        start = 0
+        while start < total_bytes:
+            target = start + page_size
+            if target >= total_bytes:
+                bounds.append((start, total_bytes))
+                break
+            window_start = max(start + 1, target - lookback)
+            f.seek(window_start)
+            window = f.read(target - window_start)
+            nl = window.rfind(b"\n")
+            if nl != -1:
+                end = window_start + nl + 1
+            else:
+                probe_start = max(start, target - 4)
+                f.seek(probe_start)
+                tail = f.read(min(total_bytes - probe_start, (target - probe_start) + 4))
+                rel = target - probe_start
+                while rel > 0 and rel < len(tail) and (tail[rel] & 0xC0) == 0x80:
+                    rel -= 1
+                end = probe_start + rel
+                if end <= start:
+                    rel = target - probe_start
+                    while rel < len(tail) and (tail[rel] & 0xC0) == 0x80:
+                        rel += 1
+                    end = probe_start + rel
+            bounds.append((start, end))
+            start = end
+    return bounds
 
 
 @app.get("/documents")
@@ -84,6 +148,111 @@ def list_document_sources():
     return {"sources": vector_db.list_sources()}
 
 
+# Shown in the browser's own viewer; every other type downloads.
+INLINE_TYPES = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain"}
+
+
+def indexed_name(raw: str | None) -> str:
+    """A filename from the client that names an indexed document, or an HTTP error.
+
+    storage_dir also holds chat.db and the Chroma files, so a bare filename is not enough:
+    only names the knowledge base knows are served.
+    """
+    try:
+        name = sanitize_filename(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if name not in vector_db.list_sources():
+        raise HTTPException(status_code=404, detail=f"Document not found: {name}")
+    return name
+
+
+@app.get("/documents/files")
+def list_document_files():
+    """Indexed documents with type, size and upload time, newest first.
+
+    Size and time come from the stored original; a document whose file is missing still
+    lists, with nulls, and sorts last.
+    """
+    files = []
+    for name in vector_db.list_sources():
+        path = Path(settings.storage_dir) / name
+        try:
+            stat = path.stat() if path.is_file() else None
+        except OSError:
+            stat = None
+        files.append({
+            "name": name,
+            "type": Path(name).suffix.lower().lstrip("."),
+            "size": stat.st_size if stat else None,
+            "uploaded_at": (
+                datetime.fromtimestamp(stat.st_mtime, timezone.utc) if stat else None
+            ),
+        })
+    files.sort(key=lambda f: f["uploaded_at"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    return {"files": files}
+
+
+@app.get("/documents/file")
+def get_document_file(filename: str):
+    name = indexed_name(filename)
+    path = Path(settings.storage_dir) / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not stored: {name}")
+    media_type = INLINE_TYPES.get(path.suffix.lower())
+    if media_type == "text/plain":
+        media_type = "text/plain; charset=utf-8"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=name,
+        content_disposition_type="inline" if media_type else "attachment",
+    )
+
+
+@app.get("/documents/file-text")
+def get_document_file_text(
+    filename: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(DEFAULT_TEXT_PAGE_SIZE, ge=1024, le=512 * 1024),
+):
+    name = indexed_name(filename)
+    path = Path(settings.storage_dir) / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"File not stored: {name}")
+    if path.suffix.lower() not in TEXT_TYPES:
+        raise HTTPException(status_code=415, detail=f"Not a text document: {name}")
+    bounds = _text_page_bounds(path, page_size)
+    total_pages = len(bounds)
+    if page > total_pages:
+        raise HTTPException(
+            status_code=404, detail=f"Page {page} out of range (1..{total_pages})"
+        )
+    start, end = bounds[page - 1]
+    with path.open("rb") as f:
+        f.seek(start)
+        raw = f.read(end - start)
+    return {
+        "filename": name,
+        "page": page,
+        "total_pages": total_pages,
+        "total_bytes": path.stat().st_size,
+        "page_size": page_size,
+        "content": raw.decode("utf-8", errors="replace"),
+    }
+
+
+@app.get("/documents/chunks")
+def get_document_chunks(
+    filename: str,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+):
+    name = indexed_name(filename)
+    total, chunks = vector_db.document_chunks(name, offset=offset, limit=limit)
+    return {"filename": name, "total": total, "offset": offset, "chunks": chunks}
+
+
 @app.get("/documents/preview")
 def preview_document_chunks(filename: str, limit: int = 2):
     try:
@@ -99,7 +268,7 @@ def preview_document_chunks(filename: str, limit: int = 2):
 @app.delete("/documents")
 def delete_document(filename: str):
     try:
-        name = normalize_filename(filename)
+        name = sanitize_filename(filename)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -175,6 +344,7 @@ def index_document(staged_path: Path, filename: str, job_id: str) -> None:
             staged_path.replace(Path(settings.storage_dir) / filename)
         result = {"status": "done", "stage": "done", "chunks": len(chunks)}
     except ValueError as e:
+        logger.warning("Indexing refused %s: %s", filename, e)
         result = {"status": "error", "stage": "failed", "error": str(e)}
     except Exception:
         logger.exception("Indexing failed for %s", filename)
@@ -188,7 +358,7 @@ def index_document(staged_path: Path, filename: str, job_id: str) -> None:
 @app.post("/upload-document", status_code=202)
 async def upload_document(file: UploadFile = File()):
     try:
-        filename = normalize_filename(file.filename)
+        filename = sanitize_filename(file.filename)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -230,16 +400,42 @@ async def create_chat_session(db: AsyncSession = Depends(get_db)):
     chat = ChatSession()
     db.add(chat)
     await db.commit()
-    return {"id": chat.id, "title": chat.title, "created_at": as_utc(chat.created_at)}
+    return session_json(chat, None)
+
+
+def session_json(chat: ChatSession, last_activity: datetime | None) -> dict:
+    return {
+        "id": chat.id,
+        "title": chat.title,
+        "created_at": as_utc(chat.created_at),
+        "pinned": chat.pinned,
+        "last_activity": as_utc(last_activity) if last_activity else None,
+    }
 
 
 @app.get("/sessions")
 async def list_chat_sessions(db: AsyncSession = Depends(get_db)):
-    sessions = await db.scalars(select(ChatSession).order_by(ChatSession.id.desc()))
-    return [
-        {"id": s.id, "title": s.title, "created_at": as_utc(s.created_at)}
-        for s in sessions
-    ]
+    """Sessions by their latest message, newest first; sessions without messages go last.
+
+    Only a message counts as activity (Luna, 17 Oct 2026): an empty session has a null
+    last_activity and sorts after every session with one, newest created first.
+    """
+    last_message = (
+        select(Message.session_id, func.max(Message.created_at).label("at"))
+        .group_by(Message.session_id)
+        .subquery()
+    )
+    rows = await db.execute(
+        select(ChatSession, last_message.c.at)
+        .outerjoin(last_message, last_message.c.session_id == ChatSession.id)
+        .order_by(
+            last_message.c.at.is_(None),
+            last_message.c.at.desc(),
+            ChatSession.created_at.desc(),
+            ChatSession.id.desc(),
+        )
+    )
+    return [session_json(chat, at) for chat, at in rows]
 
 
 @app.get("/sessions/{session_id}/messages")
@@ -276,12 +472,21 @@ async def rename_chat_session(
     chat = await db.get(ChatSession, session_id)
     if chat is None:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-    title = body.title.strip()
-    if not title:
-        raise HTTPException(status_code=422, detail="Title cannot be empty")
-    chat.title = title[:60]
+    if body.title is not None:
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="Title cannot be empty")
+        chat.title = title[:60]
+    if body.pinned is not None:
+        chat.pinned = body.pinned
     await db.commit()
-    return {"id": chat.id, "title": chat.title}
+    return {"id": chat.id, "title": chat.title, "pinned": chat.pinned}
+
+
+@app.post("/sessions/{session_id}/stop")
+async def stop_chat_session(session_id: int):
+    await _cancel_session_tasks(session_id, include_title=False)
+    return {"status": "stopped", "id": session_id}
 
 
 @app.delete("/sessions/{session_id}")
@@ -289,7 +494,11 @@ async def delete_chat_session(session_id: int, db: AsyncSession = Depends(get_db
     chat = await db.get(ChatSession, session_id)
     if chat is None:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-    await db.delete(chat)
+    await _cancel_session_tasks(session_id, include_title=True)
+    msg_ids = select(Message.id).where(Message.session_id == session_id)
+    await db.execute(delete(Block).where(Block.message_id.in_(msg_ids)))
+    await db.execute(delete(Message).where(Message.session_id == session_id))
+    await db.execute(delete(ChatSession).where(ChatSession.id == session_id))
     await db.commit()
     return {"status": "success", "id": session_id}
 
@@ -359,16 +568,20 @@ async def set_session_title(session_id: int, query: str) -> None:
         title = " ".join(query.split())[:40] or "New chat"
     title = title[:60]
     async with SessionLocal() as db:
-        chat = await db.get(ChatSession, session_id)
-        if chat is not None:
-            chat.title = title
-            await db.commit()
+        await db.execute(
+            update(ChatSession)
+            .where(ChatSession.id == session_id, ChatSession.title == "New chat")
+            .values(title=title)
+        )
+        await db.commit()
 
 
 async def save_message(
     session_id: int, role: str, blocks: list[dict], context: list[dict] | None = None
-) -> None:
+) -> bool:
     async with SessionLocal() as db:
+        if await db.get(ChatSession, session_id) is None:
+            return False
         db.add(
             Message(
                 session_id=session_id,
@@ -380,10 +593,47 @@ async def save_message(
                 ],
             )
         )
-        await db.commit()
+        try:
+            await db.commit()
+            return True
+        except IntegrityError:
+            await db.rollback()
+            return False
 
 
 _background_tasks: set[asyncio.Task] = set()
+_session_tasks: dict[int, set[asyncio.Task]] = {}
+_session_title_tasks: dict[int, set[asyncio.Task]] = {}
+
+
+def _track_task(
+    registry: dict[int, set[asyncio.Task]], session_id: int, task: asyncio.Task
+) -> None:
+    tasks = registry.setdefault(session_id, set())
+    tasks.add(task)
+
+    def _cleanup(done: asyncio.Task) -> None:
+        bucket = registry.get(session_id)
+        if bucket is not None:
+            bucket.discard(done)
+            if not bucket:
+                registry.pop(session_id, None)
+
+    task.add_done_callback(_cleanup)
+
+
+def _track_session_task(session_id: int, task: asyncio.Task) -> None:
+    _track_task(_session_tasks, session_id, task)
+
+
+async def _cancel_session_tasks(session_id: int, *, include_title: bool = False) -> None:
+    tasks = list(_session_tasks.pop(session_id, ()))
+    if include_title:
+        tasks.extend(_session_title_tasks.pop(session_id, ()))
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def run_agent_to_queue(
@@ -399,19 +649,16 @@ async def run_agent_to_queue(
     """
     blocks: list[dict] = []
     context: list[dict] = []
-    try:
-        async for event in agent_loop(query, history=history, context=context):
-            t = event["type"]
-            if t == "stream_reset":
-                blocks.clear()
-            elif t == "done":
-                if session_id is not None and blocks:
-                    await save_message(session_id, "assistant", blocks, context)
-            else:
-                apply_event_to_blocks(blocks, event)
-            await queue.put(event)
-    finally:
-        await queue.put(None)
+    async for event in agent_loop(query, history=history, context=context):
+        t = event["type"]
+        if t == "stream_reset":
+            blocks.clear()
+        elif t == "done":
+            if session_id is not None and blocks:
+                await save_message(session_id, "assistant", blocks, context)
+        else:
+            apply_event_to_blocks(blocks, event)
+        await queue.put(event)
 
 
 @app.post("/chat")
@@ -420,29 +667,49 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
     # only from the database and never from what the client sends.
     history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
     if body.session_id is not None:
+        await _cancel_session_tasks(body.session_id, include_title=False)
         history = await load_history(body.session_id)
         if history is None:
             raise HTTPException(
                 status_code=404, detail=f"Session not found: {body.session_id}"
             )
-        await save_message(
-            body.session_id, "user", [{"type": "user-query", "content": body.query}]
+        retrying_last_user = (
+            body.retry
+            and bool(history)
+            and history[-1].get("role") == "user"
+            and history[-1].get("content") == body.query
         )
-        if (
-            not history
-        ):  # was empty before this message → first message, title in background
-            title_task = asyncio.create_task(
-                set_session_title(body.session_id, body.query)
+        if retrying_last_user:
+            # The unanswered question is already saved as the last message: drop it from
+            # history (agent_loop appends `query`) and avoid storing a duplicate user row.
+            history = history[:-1]
+        else:
+            saved = await save_message(
+                body.session_id, "user", [{"type": "user-query", "content": body.query}]
             )
-            _background_tasks.add(title_task)
-            title_task.add_done_callback(_background_tasks.discard)
+            if not saved:
+                raise HTTPException(
+                    status_code=404, detail=f"Session not found: {body.session_id}"
+                )
+            if (
+                not history
+            ):  # was empty before this message → first message, title in background
+                title_task = asyncio.create_task(
+                    set_session_title(body.session_id, body.query)
+                )
+                _background_tasks.add(title_task)
+                title_task.add_done_callback(_background_tasks.discard)
+                _track_task(_session_title_tasks, body.session_id, title_task)
 
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(
         run_agent_to_queue(body.query, history, body.session_id, queue)
     )
+    task.add_done_callback(lambda _: queue.put_nowait(None))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+    if body.session_id is not None:
+        _track_session_task(body.session_id, task)
 
     async def event_stream():
         while True:
