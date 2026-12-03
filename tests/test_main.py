@@ -1502,6 +1502,10 @@ async def test_save_message_rejects_missing_session_and_fk_enforced(
     async with session_factory() as db:
         pragma = (await db.execute(db_module.text("PRAGMA foreign_keys"))).scalar_one()
         rows = (await db.scalars(select(Message).where(Message.session_id == 999))).all()
+        with pytest.raises(main_module.IntegrityError):
+            db.add(Message(session_id=999, role="user"))
+            await db.commit()
+        await db.rollback()
     assert pragma == 1
     assert rows == []
 

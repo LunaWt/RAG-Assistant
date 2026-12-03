@@ -177,7 +177,10 @@ def list_document_files():
     files = []
     for name in vector_db.list_sources():
         path = Path(settings.storage_dir) / name
-        stat = path.stat() if path.is_file() else None
+        try:
+            stat = path.stat() if path.is_file() else None
+        except OSError:
+            stat = None
         files.append({
             "name": name,
             "type": Path(name).suffix.lower().lstrip("."),
@@ -646,19 +649,16 @@ async def run_agent_to_queue(
     """
     blocks: list[dict] = []
     context: list[dict] = []
-    try:
-        async for event in agent_loop(query, history=history, context=context):
-            t = event["type"]
-            if t == "stream_reset":
-                blocks.clear()
-            elif t == "done":
-                if session_id is not None and blocks:
-                    await save_message(session_id, "assistant", blocks, context)
-            else:
-                apply_event_to_blocks(blocks, event)
-            await queue.put(event)
-    finally:
-        queue.put_nowait(None)
+    async for event in agent_loop(query, history=history, context=context):
+        t = event["type"]
+        if t == "stream_reset":
+            blocks.clear()
+        elif t == "done":
+            if session_id is not None and blocks:
+                await save_message(session_id, "assistant", blocks, context)
+        else:
+            apply_event_to_blocks(blocks, event)
+        await queue.put(event)
 
 
 @app.post("/chat")
@@ -705,6 +705,7 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
     task = asyncio.create_task(
         run_agent_to_queue(body.query, history, body.session_id, queue)
     )
+    task.add_done_callback(lambda _: queue.put_nowait(None))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     if body.session_id is not None:
