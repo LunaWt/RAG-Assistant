@@ -9,7 +9,7 @@ import {
   type DocumentTextPage,
   type FileInfo,
 } from './api';
-import { highlightMarkdownShiki, type ShikiToken } from './shikiHighlight';
+import type { ShikiToken } from './shikiHighlight';
 import { colors } from './tokens.stylex';
 
 const CHUNK_PAGE_SIZE = 20;
@@ -275,8 +275,12 @@ function MarkdownSource({ text, wrap }: { text: string; wrap: boolean }) {
 
   useEffect(() => {
     let active = true;
-    void highlightMarkdownShiki(text)
-      .then((lines) => {
+    // Keep the grammar bundle out of chat and ordinary previews. Show plain text
+    // while it loads, and skip highlighting a page the user has left.
+    void import('./shikiHighlight')
+      .then(async ({ highlightMarkdownShiki }) => {
+        if (!active) return;
+        const lines = await highlightMarkdownShiki(text);
         if (active) setHighlighted({ text, lines });
       })
       .catch(() => {
