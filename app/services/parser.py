@@ -22,7 +22,7 @@ def _read_text_file(file_path: str) -> str:
 
 def extract_text(file_path: str, on_progress=None, on_page_failed=None) -> str:
 
-    suffix = Path(file_path).suffix
+    suffix = Path(file_path).suffix.lower()
 
     # Every PDF goes through vision, not only the ones pdfplumber cannot read. Measured
     # 2026-09-14 on page 10 of a 49-page arXiv paper: pdfplumber returned non-empty text for

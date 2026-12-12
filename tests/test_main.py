@@ -551,6 +551,25 @@ async def test_upload_document_saves_file_and_indexes_chunks(
 
 
 @pytest.mark.asyncio
+async def test_upload_indexes_mixed_case_extension_under_original_name(
+    async_client: AsyncClient,
+    fake_vector_db: vector_db_module.VectorDB,
+    storage_dir: Path,
+) -> None:
+    name = "C++ Notes.Md"
+    content = "# Hello\n\nMixed case"
+    response = await async_client.post(
+        "/upload-document", files={"file": (name, content.encode(), "text/markdown")}
+    )
+    assert response.status_code == 202
+    job = await wait_for_job(async_client, response.json()["job_id"])
+    assert job["status"] == "done", job
+    assert (storage_dir / name).read_bytes() == content.encode()
+    assert fake_vector_db.list_sources() == [name]
+    assert [s.strip() for s in fake_vector_db.preview_chunks(name)] == [content]
+
+
+@pytest.mark.asyncio
 async def test_upload_unsupported_type_returns_422_and_cleans_up(
     async_client: AsyncClient,
     fake_vector_db: vector_db_module.VectorDB,

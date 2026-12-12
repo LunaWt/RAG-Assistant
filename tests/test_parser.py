@@ -167,3 +167,19 @@ def test_extract_text_rejects_pptx_without_text(
 
     with pytest.raises(ValueError, match="No text extracted"):
         extract_text("document.pptx")
+
+
+def test_extract_text_reads_real_workbook(tmp_path: Path) -> None:
+    from openpyxl import Workbook
+
+    path = tmp_path / "Scores.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Scores"
+    sheet.append(["Name", "Score"])
+    sheet.append(["Alice", 10])
+    book.save(path)
+
+    text = extract_text(str(path))
+    assert "Scores:" in text
+    assert "Alice 10" in " ".join(text.split())
