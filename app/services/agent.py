@@ -109,13 +109,12 @@ class ToolCall:
 
 @dataclass
 class Turn:
-    """One model turn: the answer text, the content exactly as streamed, and the tool calls.
+    """One model turn: the content exactly as streamed and the tool calls.
 
     `raw` keeps thoughts that arrive inside the content (Gemma's <thought>...</thought>), so
     the model gets its own reasoning back, within the answer and in later history alike.
     """
 
-    text: str = ""
     raw: str = ""
     calls: dict[int, ToolCall] = field(default_factory=dict)
     extra_content: dict | None = None
@@ -343,7 +342,6 @@ async def stream_turn(messages: list[dict], turn: Turn, use_tools: bool = True):
         request["tools"] = TOOL_SCHEMAS
         request["tool_choice"] = "auto"
 
-    text: list[str] = []
     raw: list[str] = []
     in_thought = False
     held = ""
@@ -351,7 +349,6 @@ async def stream_turn(messages: list[dict], turn: Turn, use_tools: bool = True):
     def content_event(piece: str) -> dict:
         if in_thought:
             return {"type": "thought_delta", "text": piece}
-        text.append(piece)
         return {"type": "text_delta", "text": piece}
 
     stream = await client.chat.completions.create(**request)
@@ -398,7 +395,6 @@ async def stream_turn(messages: list[dict], turn: Turn, use_tools: bool = True):
                 call.extra_content = extra_content
     if held:
         yield content_event(held)
-    turn.text = "".join(text)
     turn.raw = "".join(raw)
 
 
