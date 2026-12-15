@@ -73,6 +73,9 @@ def test_extract_text_reads_docx_paragraphs(monkeypatch: pytest.MonkeyPatch) -> 
             self.text = text
 
     class FakeDocument:
+        def iter_inner_content(self):
+            return iter(self.paragraphs)
+
         paragraphs = [
             FakeParagraph(" First paragraph "),
             FakeParagraph(""),
@@ -91,6 +94,9 @@ def test_extract_text_rejects_docx_without_text(
         text = "  "
 
     class FakeDocument:
+        def iter_inner_content(self):
+            return iter(self.paragraphs)
+
         paragraphs = [FakeParagraph()]
 
     monkeypatch.setattr(parser_module.docx, "Document", lambda _: FakeDocument())

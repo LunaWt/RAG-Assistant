@@ -246,6 +246,15 @@ async def to_wire(messages: list[dict], rendered: dict[tuple[str, int], dict]) -
         if not isinstance(content, list):
             wire.append(message)
             continue
+        # A previous turn may have run with images enabled. Omit the entire
+        # generated attachment (including its page labels) at the wire boundary
+        # only; saved context stays intact for visual models and future turns.
+        if (
+            not settings.answer_page_images
+            and message.get("role") == "user"
+            and any(part.get("type") == "page_image" for part in content)
+        ):
+            continue
         parts = []
         for part in content:
             if part.get("type") == "page_image":

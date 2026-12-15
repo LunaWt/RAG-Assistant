@@ -249,12 +249,15 @@ async def pages_to_markdown(
                 )
                 if attempt + 1 < settings.vision_attempts:
                     await asyncio.sleep(_retry_delay(error, attempt))
+    if filtered is not None:
+        # A definite page-level refusal still qualifies for the configured
+        # last resort if the other model spent its attempts on a transient error.
+        # A provider outage by itself must never reroute an entire document.
+        raise filtered
     if transient is not None:
         # One model missing and the other merely busy is still a page problem, so the transient
         # error wins: it is in PAGE_FAILURES, so the caller can isolate the page and carry on.
         raise transient
-    if filtered is not None:
-        raise filtered
     # Every model 404s. Not a marker in the text: every page will fail the same way, and the
     # operator needs to read the model name rather than a count of unreadable pages. ValueError,
     # so index_document reports this sentence instead of a generic server error.
@@ -301,8 +304,8 @@ async def _transcribe_batch(
 
     Splitting fixes three different failures: a batch whose Markdown overflows the output cap,
     a model that answers with fewer pages than it was sent, and one unreadable page taking nine
-    readable ones down with it. A page every Gemini model withheld goes to the third model when
-    one is configured; any other failure, and what the third model cannot save, becomes a marker.
+    readable ones down with it. If none succeeded and at least one withheld the page, try
+    the configured third model. Other page failures become markers.
     """
     if len(pngs) > 1:
         try:
@@ -321,7 +324,7 @@ async def _transcribe_batch(
         # Only a withheld page: a dead or exhausted Gemini key fails every page, and sending
         # each one to a model at a minute a page would hide it from the failed-page ceiling.
         except ContentFiltered:
-            logger.warning('Vision models %s withheld page %d', _models(), number)
+            logger.warning('Page %d was withheld and no primary transcript succeeded', number)
             rescued = await _last_resort(third, png, number)
             if rescued is not None:
                 transcripts.extend(rescued)

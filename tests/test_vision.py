@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
-from openai import APIConnectionError, NotFoundError
+from openai import APIConnectionError, InternalServerError, NotFoundError
 
 import app.services.vision as vision
 from app.config import settings
@@ -453,3 +453,39 @@ def test_a_withheld_page_reaches_the_third_client_through_pdf_to_markdown(
 
 def test_no_third_client_without_a_key() -> None:
     assert vision.build_third_client() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("withheld_first", [True, False])
+async def test_withheld_page_survives_other_model_being_temporarily_unavailable(
+    withheld_first: bool,
+) -> None:
+    withheld = response("", finish_reason="content_filter: RECITATION")
+    request = httpx2.Request("POST", "https://vision.test")
+    busy = [
+        InternalServerError("Unavailable", response=httpx2.Response(503, request=request), body=None)
+        for _ in range(2)
+    ]
+    client = FakeVisionClient(*([withheld, *busy] if withheld_first else [*busy, withheld]))
+    third = FakeVisionClient(response(f"{SEP}\nrecovered"))
+    noted: list[int] = []
+
+    assert await vision._transcribe_batch(client, [b"a"], 5, noted.append, third) == ["recovered"]
+    assert client.models == (
+        ["primary", "fallback", "fallback"] if withheld_first
+        else ["primary", "primary", "fallback"]
+    )
+    assert third.models == ["third"]
+    assert not noted
+
+
+@pytest.mark.asyncio
+async def test_transient_outage_alone_still_skips_last_resort() -> None:
+    client = FakeVisionClient(*(transient() for _ in range(4)))
+    third = FakeVisionClient(response(f"{SEP}\nunused"))
+    noted: list[int] = []
+
+    result = await vision._transcribe_batch(client, [b"a"], 5, noted.append, third)
+    assert result == ["[page 5 could not be transcribed]"]
+    assert noted == [5]
+    assert not third.models
