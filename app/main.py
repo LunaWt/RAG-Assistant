@@ -4,16 +4,16 @@ import logging
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import unquote_plus
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, model_validator
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.db import Block, ChatSession, Message, SessionLocal, init_db
 from app.services.vector_db import vector_db
@@ -162,7 +162,7 @@ def indexed_name(raw: str | None) -> str:
         name = sanitize_filename(raw)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    if name not in vector_db.list_sources():
+    if not vector_db.has_source(name):
         raise HTTPException(status_code=404, detail=f"Document not found: {name}")
     return name
 
@@ -420,49 +420,44 @@ async def list_chat_sessions(db: AsyncSession = Depends(get_db)):
     Only a message counts as activity (Luna, 17 Oct 2026): an empty session has a null
     last_activity and sorts after every session with one, newest created first.
     """
+    # Probe the end of each session's (session_id, created_at) index range rather
+    # than grouping the entire messages table. SQLite puts NULLs last under DESC.
     last_message = (
-        select(Message.session_id, func.max(Message.created_at).label("at"))
-        .group_by(Message.session_id)
-        .subquery()
+        select(func.max(Message.created_at))
+        .where(Message.session_id == ChatSession.id)
+        .scalar_subquery()
+        .label("last_activity")
     )
     rows = await db.execute(
-        select(ChatSession, last_message.c.at)
-        .outerjoin(last_message, last_message.c.session_id == ChatSession.id)
-        .order_by(
-            last_message.c.at.is_(None),
-            last_message.c.at.desc(),
-            ChatSession.created_at.desc(),
-            ChatSession.id.desc(),
-        )
+        select(ChatSession, last_message)
+        .order_by(last_message.desc(), ChatSession.created_at.desc(), ChatSession.id.desc())
     )
     return [session_json(chat, at) for chat, at in rows]
 
 
 @app.get("/sessions/{session_id}/messages")
 async def get_session_messages(session_id: int, db: AsyncSession = Depends(get_db)):
-    chat = await db.scalar(
-        select(ChatSession)
+    # The display timeline never consumes provider transcripts. Fetch just the visible
+    # columns in display order; both kinds of empty parent survive the outer joins.
+    rows = (await db.execute(
+        select(ChatSession.title, Message.id, Message.role, Block.type, Block.content)
+        .select_from(ChatSession)
+        .outerjoin(Message, Message.session_id == ChatSession.id)
+        .outerjoin(Block, Block.message_id == Message.id)
         .where(ChatSession.id == session_id)
-        .options(selectinload(ChatSession.messages).selectinload(Message.blocks))
-    )
-    if chat is None:
+        .order_by(Message.id, Block.position)
+    )).all()
+    if not rows:
         raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
-    return {
-        "id": chat.id,
-        "title": chat.title,
-        "messages": [
-            {
-                "id": m.id,
-                "role": m.role,
-                "blocks": [{
-                    "type": b.type, 
-                    "content": b.content, 
-                } 
-                for b in m.blocks],
-            }
-            for m in chat.messages
-        ],
-    }
+    messages = []
+    for _, message_id, role, kind, content in rows:
+        if message_id is None:
+            continue
+        if not messages or messages[-1]["id"] != message_id:
+            messages.append({"id": message_id, "role": role, "blocks": []})
+        if kind is not None:
+            messages[-1]["blocks"].append({"type": kind, "content": content})
+    return {"id": session_id, "title": rows[0].title, "messages": messages}
 
 
 @app.put("/sessions/{session_id}")
@@ -535,26 +530,35 @@ def _tool_block(names: list[str], args: list[dict]) -> dict:
 async def load_history(session_id: int) -> list[dict] | None:
     """History for the agent: user text, and per answer its stored context, or the answer
     text when it has none. None = no such session."""
+    # An answer with a context needs exactly one row regardless of the number of
+    # displayed blocks. Only legacy answers and user messages need block contents.
     async with SessionLocal() as db:
-        chat = await db.scalar(
-            select(ChatSession)
+        rows = (await db.execute(
+            select(Message.id, Message.role, Message.context, Block.content)
+            .select_from(ChatSession)
+            .outerjoin(Message, Message.session_id == ChatSession.id)
+            .outerjoin(Block, and_(
+                Block.message_id == Message.id,
+                Message.context.is_(None) | (Message.context == ""),
+                Block.type.in_(("user-query", "answer")),
+            ))
             .where(ChatSession.id == session_id)
-            .options(selectinload(ChatSession.messages).selectinload(Message.blocks))
-        )
-    if chat is None:
+            .order_by(Message.id, Block.position)
+        )).all()
+    if not rows:
         return None
     history: list[dict] = []
-    for m in chat.messages:
-        if m.context:
-            history.append({"role": m.role, "context": json.loads(m.context)})
+    for message_id, group in groupby(rows, key=lambda row: row.id):
+        if message_id is None:  # Existing session with no messages.
             continue
-        text = "\n".join(
-            b.content
-            for b in m.blocks
-            if b.type in ("user-query", "answer") and b.content
-        )
+        blocks = list(group)
+        message = blocks[0]
+        if message.context:
+            history.append({"role": message.role, "context": json.loads(message.context)})
+            continue
+        text = "\n".join(b.content for b in blocks if b.content)
         if text:
-            history.append({"role": m.role, "content": text})
+            history.append({"role": message.role, "content": text})
     return history
 
 

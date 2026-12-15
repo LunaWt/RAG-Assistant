@@ -21,16 +21,18 @@ def split_page_markers(chunks: list[str]) -> list[tuple[str, list[int]]]:
     any marker maps to no page.
     """
     result: list[tuple[str, list[int]]] = []
-    order: list[int] = []
+    # Overlap can replay an older marker. Record the predecessor only once,
+    # without rescanning the entire document prefix for each chunk.
+    previous: dict[int, int | None] = {}
+    last = None
     for chunk in chunks:
         parts = PAGE_MARKER.split(chunk)
         segments, numbers = parts[0::2], [int(n) for n in parts[1::2]]
-        order += [n for n in dict.fromkeys(numbers) if n not in order]
-        if numbers:
-            at = order.index(numbers[0])
-            leading = order[at - 1] if at > 0 else None
-        else:
-            leading = order[-1] if order else None
+        for number in numbers:
+            if number not in previous:
+                previous[number] = last
+                last = number
+        leading = previous[numbers[0]] if numbers else last
         owners = [leading, *numbers]
         pages = list(dict.fromkeys(
             owner for segment, owner in zip(segments, owners)

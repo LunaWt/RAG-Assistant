@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import ForeignKey, Text, event, inspect, text
+from sqlalchemy import ForeignKey, Index, Text, event, inspect, text
+from sqlalchemy.schema import CreateIndex
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -45,6 +46,13 @@ class ChatSession(Base):
 
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = (
+        # The single-column index is ordered by rowid within a session. The second
+        # index can find the newest timestamp, but using it to replay a chat by id
+        # makes SQLite sort all of the (potentially large) contexts into a temp tree.
+        Index("ix_messages_session", "session_id"),
+        Index("ix_messages_session_created", "session_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     session_id: Mapped[int] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
@@ -63,6 +71,7 @@ class Message(Base):
 
 class Block(Base):
     __tablename__ = "blocks"
+    __table_args__ = (Index("ix_blocks_message_position", "message_id", "position"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"))
@@ -87,3 +96,8 @@ async def init_db() -> None:
             )
             if column not in columns:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+        # create_all also skips indexes on pre-existing tables. Upgrade in place;
+        # IF NOT EXISTS keeps subsequent starts cheap.
+        for table in (Message.__table__, Block.__table__):
+            for index in table.indexes:
+                await conn.execute(CreateIndex(index, if_not_exists=True))
