@@ -75,7 +75,6 @@ export function useChat({
   const aborts = useRef<Map<number, AbortController>>(new Map());
   const loadAborts = useRef<Map<number, AbortController>>(new Map());
   const loadedIds = useRef<Set<number>>(new Set());
-  const loadingIds = useRef<Set<number>>(new Set());
   const titleTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const bySessionRef = useRef(bySession);
   const draftsRef = useRef(drafts);
@@ -101,7 +100,6 @@ export function useChat({
   useEffect(() => {
     const streamMap = aborts.current;
     const loadMap = loadAborts.current;
-    const loading = loadingIds.current;
     const timers = titleTimers.current;
     return () => {
       for (const controller of streamMap.values()) controller.abort();
@@ -109,7 +107,6 @@ export function useChat({
       for (const timer of timers) clearTimeout(timer);
       streamMap.clear();
       loadMap.clear();
-      loading.clear();
       timers.clear();
     };
   }, []);
@@ -209,13 +206,12 @@ export function useChat({
 
   const loadSession = useCallback(
     (sessionId: number, force = false) => {
-      if (!force && (loadedIds.current.has(sessionId) || loadingIds.current.has(sessionId))) {
+      if (!force && (loadedIds.current.has(sessionId) || loadAborts.current.has(sessionId))) {
         return;
       }
       loadAborts.current.get(sessionId)?.abort();
       const controller = new AbortController();
       loadAborts.current.set(sessionId, controller);
-      loadingIds.current.add(sessionId);
 
       patchSession(sessionId, (cur) => ({
         ...cur,
@@ -227,7 +223,6 @@ export function useChat({
       getSessionMessages(sessionId, controller.signal).then(
         (detail) => {
           if (loadAborts.current.get(sessionId) !== controller) return;
-          loadingIds.current.delete(sessionId);
           loadedIds.current.add(sessionId);
           loadAborts.current.delete(sessionId);
           patchSession(sessionId, (cur) => ({
@@ -241,7 +236,6 @@ export function useChat({
         },
         (error: unknown) => {
           if (loadAborts.current.get(sessionId) !== controller) return;
-          loadingIds.current.delete(sessionId);
           loadAborts.current.delete(sessionId);
           if (isAbortError(error)) return;
           const notFound = error instanceof HttpError && error.status === 404;
@@ -355,7 +349,6 @@ export function useChat({
     loadController?.abort();
 
     loadedIds.current.delete(sessionId);
-    loadingIds.current.delete(sessionId);
 
     setBySession((prev) => {
       if (!(sessionId in prev)) return prev;

@@ -1,7 +1,5 @@
 import re
 
-from app.config import settings
-
 # No whitespace inside, so the word-level split can never cut a marker in two.
 PAGE_MARKER = re.compile(r'<page-(\d+)/>')
 
@@ -47,33 +45,28 @@ def chunk_with_pages(text: str, chunk_size: int, overlap: int) -> list[tuple[str
 
 
 def smart_chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
-    paragraphs = text.split("\n\n")
     result = []
     buffer = ""
 
-    for paragraph in paragraphs:
+    for paragraph in text.split("\n\n"):
         if len(paragraph) + len(buffer) + 2 <= chunk_size:
             buffer += "\n\n" + paragraph
+            continue
 
-        else:
-            lines = paragraph.split("\n")
-            for line in lines:
-                if len(buffer) + len(line) + 1 <= chunk_size:
-                    buffer += "\n" + line
+        for line in paragraph.split("\n"):
+            if len(buffer) + len(line) + 1 <= chunk_size:
+                buffer += "\n" + line
+                continue
+
+            for word in line.split():
+                if len(buffer) + len(word) + 1 <= chunk_size:
+                    buffer += " " + word
                     continue
 
-                if len(buffer) + len(line) + 1 > chunk_size:
-                    words = line.split()
-                    for word in words:
-                        if len(buffer) + len(word) + 1 <= chunk_size:
-                            buffer += " " + word
-                            continue
-
-                        if len(buffer) + len(word) + 1 > chunk_size:
-                            result.append(buffer.strip())
-                            tail = buffer[-overlap:] if len(buffer) > overlap else buffer
-                            tail =  " ".join(tail.split()[1:])
-                            buffer =  tail + " " + word
+                result.append(buffer.strip())
+                tail = buffer[-overlap:] if len(buffer) > overlap else buffer
+                tail = " ".join(tail.split()[1:])
+                buffer = tail + " " + word
 
     if buffer:
         result.append(buffer)
