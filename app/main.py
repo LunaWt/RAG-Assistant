@@ -95,8 +95,6 @@ DEFAULT_TEXT_PAGE_SIZE = 100 * 1024
 def _text_page_bounds(path: Path, page_size: int) -> list[tuple[int, int]]:
     """Compute (start, end) byte ranges <= page_size aligned to newlines or UTF-8 boundaries."""
     total_bytes = path.stat().st_size
-    if total_bytes == 0:
-        return [(0, 0)]
     if total_bytes <= page_size:
         return [(0, total_bytes)]
 
@@ -135,12 +133,7 @@ def _text_page_bounds(path: Path, page_size: int) -> list[tuple[int, int]]:
 
 @app.get("/documents")
 def search_uploaded_documents(filename: str | None = None, limit: int | None = None):
-    if filename:
-        return vector_db.get_documents(filename=filename)
-    elif limit:
-        return vector_db.get_documents(limit=limit)
-    else:
-        return vector_db.get_documents()
+    return vector_db.get_documents(filename=filename, limit=limit)
 
 
 @app.get("/documents/sources")
@@ -622,10 +615,6 @@ def _track_task(
     task.add_done_callback(_cleanup)
 
 
-def _track_session_task(session_id: int, task: asyncio.Task) -> None:
-    _track_task(_session_tasks, session_id, task)
-
-
 async def _cancel_session_tasks(session_id: int, *, include_title: bool = False) -> None:
     tasks = list(_session_tasks.pop(session_id, ()))
     if include_title:
@@ -665,8 +654,9 @@ async def run_agent_to_queue(
 async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
     # A context is replayed verbatim, tool replies and page paths included, so it is taken
     # only from the database and never from what the client sends.
-    history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
-    if body.session_id is not None:
+    if body.session_id is None:
+        history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
+    else:
         await _cancel_session_tasks(body.session_id, include_title=False)
         history = await load_history(body.session_id)
         if history is None:
@@ -709,7 +699,7 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     if body.session_id is not None:
-        _track_session_task(body.session_id, task)
+        _track_task(_session_tasks, body.session_id, task)
 
     async def event_stream():
         while True:

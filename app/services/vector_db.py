@@ -108,10 +108,7 @@ class VectorDB:
         return sorted({m["source"] for m in metadatas if m and m.get("source")})
 
     def delete_document(self, filename: str) -> int:
-        existing = self.collection.get(
-            where={"source": filename},
-            include=["metadatas"],
-        )
+        existing = self.collection.get(where={"source": filename}, include=[])
         ids = existing.get("ids") or []
         if not ids:
             return 0
