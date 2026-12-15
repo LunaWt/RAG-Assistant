@@ -62,20 +62,22 @@ def smart_chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
                     buffer += "\n" + line
                     continue
 
-                if len(buffer) + len(line) + 1 > chunk_size:
-                    words = line.split()
-                    for word in words:
-                        if len(buffer) + len(word) + 1 <= chunk_size:
-                            buffer += " " + word
-                            continue
+                for word in line.split():
+                    if len(buffer) + len(word) + 1 <= chunk_size:
+                        buffer += " " + word
+                        continue
 
-                        if len(buffer) + len(word) + 1 > chunk_size:
-                            result.append(buffer.strip())
-                            tail = buffer[-overlap:] if len(buffer) > overlap else buffer
-                            tail =  " ".join(tail.split()[1:])
-                            buffer =  tail + " " + word
+                    if buffer.strip():
+                        result.append(buffer.strip())
+                    # Keep complete words only. A zero-length slice starting at -0
+                    # would repeat the entire previous chunk. Budget space for the
+                    # incoming word first; a single oversized token stays indivisible
+                    # (in particular, a PDF page marker must never be split).
+                    budget = min(overlap, chunk_size - len(word) - 1)
+                    tail = " ".join(buffer[-budget:].split()[1:]) if budget > 0 else ""
+                    buffer = f"{tail} {word}" if tail else word
 
-    if buffer:
+    if buffer.strip():
         result.append(buffer)
 
     return result

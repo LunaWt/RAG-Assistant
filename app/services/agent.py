@@ -197,6 +197,13 @@ def _seen_in(messages: list[dict]) -> Callable[[str], bool]:
     return lambda block: block in replies
 
 
+PAGE_IMAGES_INTRO = (
+    "Page images of the knowledge-base results above, attached automatically "
+    "by the system, not written by the user. Use them for figures, tables and "
+    "anything the text transcript lost."
+)
+
+
 def page_images_message(
     pages: list[tuple[str, int]], shown: set[tuple[str, int]]
 ) -> dict | None:
@@ -221,14 +228,7 @@ def page_images_message(
     return {
         "role": "user",
         "content": [
-            {
-                "type": "text",
-                "text": (
-                    "Page images of the knowledge-base results above, attached automatically "
-                    "by the system, not written by the user. Use them for figures, tables and "
-                    "anything the text transcript lost."
-                ),
-            },
+            {"type": "text", "text": PAGE_IMAGES_INTRO},
             *parts,
         ],
     }
@@ -245,6 +245,16 @@ async def to_wire(messages: list[dict], rendered: dict[tuple[str, int], dict]) -
         content = message.get("content")
         if not isinstance(content, list):
             wire.append(message)
+            continue
+        if not settings.answer_page_images and any(p.get("type") == "page_image" for p in content):
+            # A session may outlive its image-capable model. Preserve the captions and
+            # protocol positions, but send a plain string even if images were cached.
+            captions = [
+                p["text"] for p in content
+                if p.get("type") == "text" and p.get("text") and p["text"] != PAGE_IMAGES_INTRO
+            ]
+            text = "\n".join(["[Page images omitted for this text-only request.]", *captions])
+            wire.append({**message, "content": text})
             continue
         parts = []
         for part in content:
