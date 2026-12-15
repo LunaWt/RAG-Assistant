@@ -4,6 +4,7 @@ from pptx import Presentation
 from pathlib import Path
 
 from app.services import vision
+from app.services.errors import DocumentError
 
 SUPPORTED_SUFFIXES = frozenset({'.pdf', '.md', '.txt', '.docx', '.xlsx', '.pptx'})
 
@@ -17,7 +18,7 @@ def _read_text_file(file_path: str) -> str:
                     return text
         except UnicodeDecodeError:
             continue
-    raise ValueError("No text extracted")
+    raise DocumentError("No text extracted")
 
 
 def extract_text(file_path: str, on_progress=None, on_page_failed=None) -> str:
@@ -41,7 +42,7 @@ def extract_text(file_path: str, on_progress=None, on_page_failed=None) -> str:
         if paragraphs:
             return '\n'.join(paragraphs)
         else:
-            raise ValueError('No text extracted')
+            raise DocumentError('No text extracted')
     
     elif suffix == '.xlsx':
         df_dict = pd.read_excel(file_path, sheet_name=None)
@@ -52,7 +53,7 @@ def extract_text(file_path: str, on_progress=None, on_page_failed=None) -> str:
         if text:
             return '\n\n'.join(text)
         else:
-            raise ValueError('No text extracted')
+            raise DocumentError('No text extracted')
 
     elif suffix == '.pptx':
         presentation = Presentation(file_path)
@@ -65,8 +66,8 @@ def extract_text(file_path: str, on_progress=None, on_page_failed=None) -> str:
         if slides:
             return '\n'.join(slides)
         else:
-            raise ValueError('No text extracted')
+            raise DocumentError('No text extracted')
     
     else:
-        raise ValueError('Unsupported file type')
+        raise DocumentError('Unsupported file type')
     

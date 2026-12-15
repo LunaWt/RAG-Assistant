@@ -16,6 +16,7 @@ from openai import (
 
 from app.config import settings
 from app.services.chunker import page_marker
+from app.services.errors import DocumentError
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +29,10 @@ class SkippedPage(PageCountMismatch):
     """A page came back empty. The prompt asks for None on a blank page, so this one was skipped."""
 
 
-class BatchTruncated(ValueError):
+class BatchTruncated(DocumentError):
     """The model hit its output cap before finishing the batch.
 
-    A ValueError because a truncated *single* page is a genuine parse failure that the upload
+    A DocumentError because a truncated *single* page is a genuine parse failure that the upload
     path already knows how to report. A truncated multi-page batch is not: it means the batch
     asked for more Markdown than the output budget allows, and splitting it fixes that.
     """
@@ -86,7 +87,7 @@ def build_client() -> AsyncOpenAI:
     if not api_key and settings.vision_base_url == settings.llm_base_url:
         api_key = settings.llm_api_key
     if not api_key:
-        raise ValueError(
+        raise DocumentError(
             'VISION_API_KEY is required to parse PDFs when VISION_BASE_URL differs from '
             'LLM_BASE_URL'
         )
@@ -256,10 +257,10 @@ async def pages_to_markdown(
     if filtered is not None:
         raise filtered
     # Every model 404s. Not a marker in the text: every page will fail the same way, and the
-    # operator needs to read the model name rather than a count of unreadable pages. ValueError,
+    # operator needs to read the model name rather than a count of unreadable pages. DocumentError,
     # so index_document reports this sentence instead of a generic server error.
-    raise ValueError(
-        f'No configured vision model is available ({", ".join(models)}): {gone}'
+    raise DocumentError(
+        f'No configured vision model is available ({", ".join(models)})'
     ) from gone
 
 
@@ -336,11 +337,11 @@ async def _transcribe_batch(
 def pdf_to_markdown(pdf_path: str, on_progress=None, on_page_failed=None) -> str:
     total = page_count(pdf_path)
     if not total:
-        raise ValueError('No text extracted')
-    # ValueError on purpose: index_document turns it into a job error carrying this message,
+        raise DocumentError('No text extracted')
+    # DocumentError on purpose: index_document turns it into a job error carrying this message,
     # so the user is told the page count rather than seeing a generic server failure.
     if total > settings.vision_max_pages:
-        raise ValueError(
+        raise DocumentError(
             f'PDF has {total} pages; the limit is {settings.vision_max_pages}'
         )
     if on_progress:
@@ -359,7 +360,7 @@ def pdf_to_markdown(pdf_path: str, on_progress=None, on_page_failed=None) -> str
             # quota. Without it a key that died at page 3 of 200 indexes 197 markers and calls
             # the upload a success.
             if len(failed) > total * settings.vision_max_failed_fraction:
-                raise ValueError(
+                raise DocumentError(
                     f'Vision could not transcribe {len(failed)} of {total} pages '
                     f'({", ".join(str(n) for n in failed)}); the document was not indexed'
                 )
@@ -387,5 +388,5 @@ def pdf_to_markdown(pdf_path: str, on_progress=None, on_page_failed=None) -> str
         if page != BLANK_PAGE
     ]
     if len(pages) == len(failed):
-        raise ValueError('No text extracted')
+        raise DocumentError('No text extracted')
     return '\n\n'.join(pages)

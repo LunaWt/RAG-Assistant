@@ -176,9 +176,10 @@ async def run_tool(
         else:
             result = await asyncio.to_thread(fn, **args)
     except ToolError as e:
-        return _failure(call, str(e))
+        return _failure(call, e.public_message)
     except Exception as e:
-        return _failure(call, f"Error running tool: {e}")
+        logger.warning("Tool %s failed (%s)", call.name, type(e).__name__)
+        return _failure(call, "Error running tool. Check the arguments or try again.")
     summary, hits = result if isinstance(result, tuple) else (result, None)
     if summary is None:
         summary = "tool returned None"
