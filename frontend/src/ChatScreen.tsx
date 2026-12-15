@@ -1,9 +1,10 @@
 import * as stylex from '@stylexjs/stylex';
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { AssistantMessage, UserMessage } from './Message';
 import { colors } from './tokens.stylex';
 import { UploadList, UploadPicker } from './UploadList';
 import type { Uploads } from './uploads';
+import type { ChatMessage } from './types';
 import type { Chat } from './useChat';
 
 const styles = stylex.create({
@@ -105,6 +106,21 @@ const styles = stylex.create({
   stop: { backgroundColor: colors.raised, color: colors.text },
 });
 
+// Appending a question or answer retains the references of all earlier rows.
+const SavedRow = memo(function SavedRow({ message }: { message: ChatMessage }) {
+  return message.role === 'user' ? (
+    <UserMessage text={message.content} />
+  ) : (
+    <AssistantMessage blocks={message.blocks} />
+  );
+});
+
+// useChat replaces messages on restore or commit, not for each draft character or
+// stream delta. Keep live output outside this boundary so it always updates.
+const SavedHistory = memo(function SavedHistory({ messages }: { messages: ChatMessage[] }) {
+  return messages.map((message, index) => <SavedRow key={index} message={message} />);
+});
+
 export function ChatScreen({ chat, uploads, sessionId }: {
   chat: Chat;
   uploads: Uploads;
@@ -165,13 +181,7 @@ export function ChatScreen({ chat, uploads, sessionId }: {
           {!loading && loadError === null && messages.length === 0 && !streaming && (
             <h1 {...stylex.props(styles.greeting)}>RAG Agent</h1>
           )}
-          {messages.map((message, index) =>
-            message.role === 'user' ? (
-              <UserMessage key={index} text={message.content} />
-            ) : (
-              <AssistantMessage key={index} blocks={message.blocks} />
-            ),
-          )}
+          <SavedHistory key={sessionId} messages={messages} />
           {live && <AssistantMessage blocks={live} streaming />}
           {unanswered && sessionId !== null && (
             <div {...stylex.props(styles.notice)}>
