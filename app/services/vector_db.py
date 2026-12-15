@@ -102,6 +102,11 @@ class VectorDB:
             )
         ]
 
+    def has_source(self, filename: str) -> bool:
+        """Existence check for previews; neither list all sources nor load their metadata."""
+        result = self.collection.get(where={"source": filename}, include=[], limit=1)
+        return bool(result.get("ids"))
+
     def list_sources(self) -> list[str]:
         data = self.collection.get(include=["metadatas"])
         metadatas = data.get("metadatas") or []

@@ -47,30 +47,23 @@ export function presentTypes(files: FileInfo[]): string[] {
 }
 
 export function filterAndSortFiles(files: FileInfo[], filter: FileFilter): FileInfo[] {
-  let newFiles = files.filter((file) => {
-    const name = file.name.trim().toLowerCase()
-    return name.includes(filter.query.trim().toLowerCase())
-  })
-  if (filter.type !== null) {
-    newFiles = newFiles.filter((file) => file.type === filter.type)
-  }
+  const needle = filter.query.trim().toLowerCase();
+  const matches = files.filter(file =>
+    (filter.type === null || file.type === filter.type)
+    && (!needle || file.name.toLowerCase().includes(needle)),
+  );
   if (filter.sortBy === 'date') {
-      newFiles = newFiles.sort((a, b) => {
-        const aData = a.uploaded_at ? Date.parse(a.uploaded_at) : -Infinity
-        const bData = b.uploaded_at ? Date.parse(b.uploaded_at) : -Infinity
-        if (aData !== bData) {return bData - aData}
-        return a.name.localeCompare(b.name)
-      })
-  } 
-  else {
-    newFiles = newFiles.sort((a, b) => {
-      const aSize = a.size !== null ? a.size : -Infinity
-      const bSize = b.size !== null ? b.size : -Infinity
-      if (aSize !== bSize) { return bSize - aSize }
-      return a.name.localeCompare(b.name)
-    })
+    // Parse once per match, not twice per comparison. Sort the decorated copy only.
+    return matches
+      .map(file => ({ file, time: file.uploaded_at ? Date.parse(file.uploaded_at) : -Infinity }))
+      .sort((a, b) => a.time === b.time ? a.file.name.localeCompare(b.file.name) : b.time - a.time)
+      .map(item => item.file);
   }
-  return newFiles
+  return matches.sort((a, b) => {
+    const left = a.size ?? -Infinity;
+    const right = b.size ?? -Infinity;
+    return left === right ? a.name.localeCompare(b.name) : right - left;
+  });
 }
 
 export type FileGroupBy = 'none' | 'type' | 'date';
@@ -85,62 +78,33 @@ export function groupFiles(
   groupBy: FileGroupBy,
   nowMs: number = Date.now(),
 ): FileGroup[] {
-  if (!files || files.length === 0) { return [] }
-  if (groupBy === 'none') {return [{heading: null, files: files}]}
-  else if (groupBy === 'type') {
-    const groups: FileGroup[] = []
-    const fileTypes = presentTypes(files)
-    for (const type of fileTypes) {
-      groups.push({heading: type.toUpperCase(), files: files.filter((file) => file.type === type)})
+  if (!files || files.length === 0) return [];
+  if (groupBy === 'none') return [{ heading: null, files }];
+  if (groupBy === 'type') {
+    const buckets = new Map<string, FileInfo[]>();
+    for (const file of files) {
+      const bucket = buckets.get(file.type);
+      if (bucket) bucket.push(file);
+      else buckets.set(file.type, [file]);
     }
-    return groups
+    return [...buckets.keys()].sort().map(type => ({
+      heading: type.toUpperCase(),
+      files: buckets.get(type)!,
+    }));
   }
-  else {
-    const groups: FileGroup[] = []
-    const groupsHeadings = ['Today', 'Last 7 days', 'Last month', 'Last year', 'Older', 'Unknown']
-    for (const heading of groupsHeadings) { groups.push({heading: heading, files: files.map((file) => {
-      if (heading === 'Today') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date !== null) {
-          const days = (nowMs - date) / 86400000
-          if (days < 1.0) return file
-        }
-      }
-      else if (heading === 'Last 7 days') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date !== null) {
-          const days = (nowMs - date) / 86400000
-          if (days < 7.0 && days >= 1.0) return file
-        }
-      }
-      else if (heading === 'Last month') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date !== null) {
-          const days = (nowMs - date) / 86400000
-          if (days < 30.0 && days >= 7.0) return file
-        }
-      }
-      else if (heading === 'Last year') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date !== null) {
-          const days = (nowMs - date) / 86400000
-          if (days < 365.0 && days >= 30.0) return file
-        }
-      }
-      else if (heading === 'Older') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date !== null) {
-          const days = (nowMs - date) / 86400000
-          if (days >= 365.0) return file
-        }
-      }
-      else if (heading === 'Unknown') {
-        const date = file.uploaded_at ? Date.parse(file.uploaded_at) : null
-        if (date === null) return file
-      }
-      }).filter((file) => file !== undefined)})
-    }
-    return groups.filter((group) => group.files.length !== 0)
-  }
-}
 
+  const headings = ['Today', 'Last 7 days', 'Last month', 'Last year', 'Older', 'Unknown'];
+  const groups = headings.map(heading => ({ heading, files: [] as FileInfo[] }));
+  for (const file of files) {
+    if (!file.uploaded_at) {
+      groups[5].files.push(file);
+      continue;
+    }
+    const days = (nowMs - Date.parse(file.uploaded_at)) / 86_400_000;
+    // Preserve the previous filters: malformed dates match no time interval.
+    if (Number.isNaN(days)) continue;
+    const index = days < 1 ? 0 : days < 7 ? 1 : days < 30 ? 2 : days < 365 ? 3 : 4;
+    groups[index].files.push(file);
+  }
+  return groups.filter(group => group.files.length > 0);
+}

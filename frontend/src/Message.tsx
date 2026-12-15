@@ -1,7 +1,12 @@
 import * as stylex from '@stylexjs/stylex';
-import Markdown from 'react-markdown';
+import { memo } from 'react';
+import ReactMarkdown from 'react-markdown';
 import { colors } from './tokens.stylex';
 import type { Block, Hit, ToolBlock, ToolResult } from './types';
+
+// A composer edit should not parse the entire chat again. During streaming,
+// applyEvent gives us a new array and changed text, leaving settled parts reusable.
+const Markdown = memo(ReactMarkdown);
 
 const TOOL_LABELS: Record<string, string> = {
   search_knowledge_base: 'Searching the knowledge base…',
@@ -222,17 +227,17 @@ function activityLabel(blocks: Block[]): string {
   return 'Thinking…';
 }
 
-export function UserMessage({ text }: { text: string }) {
+export const UserMessage = memo(function UserMessage({ text }: { text: string }) {
   return (
     <div {...stylex.props(styles.bubbleRow)}>
       <div {...stylex.props(styles.bubble)}>{text}</div>
     </div>
   );
-}
+});
 
 // Thoughts stay folded under Reasoning. Tool cards and answer text keep their arrival order
 // outside it, so a status and its sources are visible without opening anything.
-export function AssistantMessage({ blocks, streaming }: { blocks: Block[]; streaming?: boolean }) {
+export const AssistantMessage = memo(function AssistantMessage({ blocks, streaming }: { blocks: Block[]; streaming?: boolean }) {
   const thoughts = blocks.flatMap((b) => (b.type === 'thought' ? [b] : []));
   const working = streaming && !blocks.some((b) => b.type === 'answer');
   return (
@@ -261,4 +266,4 @@ export function AssistantMessage({ blocks, streaming }: { blocks: Block[]; strea
       {working && <span {...stylex.props(styles.status)}>{activityLabel(blocks)}</span>}
     </div>
   );
-}
+});
