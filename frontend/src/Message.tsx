@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
-import Markdown from 'react-markdown';
+import { Markdown } from './ExternalContent';
+import { webUrl } from './webUrl';
 import { colors } from './tokens.stylex';
 import type { Block, Hit, ToolBlock, ToolResult } from './types';
 
@@ -108,14 +109,6 @@ const styles = stylex.create({
   passage: { flexDirection: 'column', gap: '0.2rem' },
 });
 
-function domainOf(href: string): string {
-  try {
-    return new URL(href).hostname.replace(/^www\./, '');
-  } catch {
-    return href;
-  }
-}
-
 function argumentOf(args: Record<string, unknown>): string {
   const main = args.query ?? args.expression;
   if (typeof main !== 'string') return JSON.stringify(args);
@@ -137,25 +130,26 @@ function markOf(result: ToolResult | null): string {
 }
 
 function Hits({ hits }: { hits: Hit[] }) {
-  return hits.map((hit, i) =>
-    hit.href ? (
+  return hits.map((hit, i) => {
+    const url = webUrl(hit.href);
+    return url ? (
       <a
         key={i}
         {...stylex.props(styles.hit, styles.link)}
-        href={hit.href}
+        href={url.href}
         target="_blank"
-        rel="noreferrer"
+        rel="noopener noreferrer"
       >
-        <span>{hit.title || hit.href}</span>
-        <span {...stylex.props(styles.faint)}>{domainOf(hit.href)}</span>
+        <span>{hit.title || url.href}</span>
+        <span {...stylex.props(styles.faint)}>{url.hostname.replace(/^www\./, '')}</span>
       </a>
     ) : (
       <div key={i} {...stylex.props(styles.hit, styles.passage)}>
         <span>{hit.title}</span>
         <span {...stylex.props(styles.faint)}>{hit.snippet}</span>
       </div>
-    ),
-  );
+    );
+  });
 }
 
 function ToolCall({

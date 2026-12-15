@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import Markdown from 'react-markdown';
+import { Markdown } from './ExternalContent';
 import {
   documentFileUrl,
   getDocumentChunks,
