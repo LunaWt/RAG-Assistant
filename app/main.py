@@ -20,6 +20,7 @@ from app.services.vector_db import vector_db
 from app.config import settings
 from app.services.agent import agent_loop
 from app.services.chunker import chunk_with_pages, smart_chunk_text
+from app.services.errors import DocumentError
 from app.services.jobs import jobs
 from app.services.llm_client import generate_title
 from app.services.parser import SUPPORTED_SUFFIXES, extract_text
@@ -343,7 +344,7 @@ def index_document(staged_path: Path, filename: str, job_id: str) -> None:
             )
             staged_path.replace(Path(settings.storage_dir) / filename)
         result = {"status": "done", "stage": "done", "chunks": len(chunks)}
-    except ValueError as e:
+    except DocumentError as e:
         logger.warning("Indexing refused %s: %s", filename, e)
         result = {"status": "error", "stage": "failed", "error": str(e)}
     except Exception:

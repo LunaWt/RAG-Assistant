@@ -20,7 +20,11 @@ simpleeval.MAX_POWER = 1000
 
 
 class ToolError(Exception):
-    """A tool failure the model should read: the message becomes the tool's reply."""
+    """A safe reply for the user and model, optionally with local diagnostic detail."""
+
+    def __init__(self, public_message: str, *, detail: str | None = None) -> None:
+        super().__init__(detail if detail is not None else public_message)
+        self.public_message = public_message
 
 
 def search_knowledge_base(
@@ -41,7 +45,8 @@ def search_knowledge_base(
             chunks = vector_db.rag_search(query)
     except Exception as e:
         raise ToolError(
-            f'Knowledge base search failed: {e}. Try web_search or answer from your own knowledge.'
+            'Knowledge base search failed. Try web_search or answer from your own knowledge.',
+            detail=f'Knowledge base search failed: {e}. Try web_search or answer from your own knowledge.',
         ) from e
     hits = [
         {
@@ -90,13 +95,18 @@ def calculator(expression: str):
                 number=simple_eval(expr=expression),
                 ndigits=4)
     except (NameNotDefined, FunctionNotDefined) as e:
-        raise ToolError(f'Forbidden variables or functions: {e}') from e
+        raise ToolError(
+            'Forbidden variables or functions. Use numeric arithmetic only.',
+            detail=f'Forbidden variables or functions: {e}',
+        ) from e
     except InvalidExpression as e:
-        raise ToolError(f'Error in expression: {e}') from e
+        raise ToolError(
+            'Error in expression. Check the arithmetic.', detail=f'Error in expression: {e}'
+        ) from e
     except SyntaxError as e:
         raise ToolError('Syntax error in expression') from e
     except Exception as e:
-        raise ToolError(f'Error: {e}') from e
+        raise ToolError('Could not calculate the expression.', detail=f'Error: {e}') from e
 
 
 def _ddg_search(query: str) -> list[dict]:
@@ -128,6 +138,10 @@ async def web_search(query: str) -> tuple[str, list[dict]]:
             return "No text were extracted", []
         return await generate_summary(combined), searches_list
     except DDGSException as e:
-        raise ToolError(f'ddgs search error {e}') from e
+        raise ToolError(
+            'Web search failed. Try again later.', detail=f'ddgs search error {e}'
+        ) from e
     except Exception as e:
-        raise ToolError(f"Some system error: {e}") from e
+        raise ToolError(
+            'Web search failed. Try again later.', detail=f'Some system error: {e}'
+        ) from e

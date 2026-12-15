@@ -13,12 +13,12 @@ class Settings(BaseSettings):
     )
 
     ## LLM
-    llm_api_key: str
-    llm_base_url: str = 'https://openrouter.ai/api/v1'
-    llm_proxy_url: str | None = None
+    llm_api_key: str = Field(repr=False)
+    llm_base_url: str = Field(default='https://openrouter.ai/api/v1', repr=False)
+    llm_proxy_url: str | None = Field(default=None, repr=False)
     llm_timeout: float = 120.0
     llm_connect_timeout: float = 5.0
-    hf_token: str
+    hf_token: str = Field(repr=False)
     main_model: str = 'openrouter/free'
     summary_model: str = 'inclusionai/ling-3.0-flash-fin:free'
     # Each knowledge-base hit from a PDF brings its page images into the answer. Off for a
@@ -54,9 +54,9 @@ class Settings(BaseSettings):
     # Vision runs on Google AI Studio, not on the chat provider: the OpenRouter free pool
     # returned 429 on three of four vision models tested 2026-09-13, which a page loop cannot
     # absorb. Separate key and base URL, so the chat provider stays swappable on its own.
-    vision_api_key: str = ''
-    vision_base_url: str = 'https://generativelanguage.googleapis.com/v1beta/openai/'
-    vision_proxy_url: str | None = None
+    vision_api_key: str = Field(default='', repr=False)
+    vision_base_url: str = Field(default='https://generativelanguage.googleapis.com/v1beta/openai/', repr=False)
+    vision_proxy_url: str | None = Field(default=None, repr=False)
     vision_timeout: float = 300.0
     # Measured 2026-09-14 through the tunnel, page 10 of a 49-page arXiv PDF with three tables:
     # gemini-3.5-flash-lite returned every cell in 5.8 s. gemma-4-31b-it is not a fallback
@@ -80,8 +80,8 @@ class Settings(BaseSettings):
     # 6, 7); Muse Glimmer on NVIDIA build transcribed such pages faithfully, at 47-143 s a
     # page, so it never takes a batch. Off while the key is empty.
     vision_third_model: str = 'meta/muse-glimmer-30b'
-    vision_third_base_url: str = 'https://integrate.api.nvidia.com/v1'
-    vision_third_api_key: str = ''
+    vision_third_base_url: str = Field(default='https://integrate.api.nvidia.com/v1', repr=False)
+    vision_third_api_key: str = Field(default='', repr=False)
     # 150 dpi is the usual OCR floor; below it small type breaks, above it the base64 payload
     # grows ~4/3 of an already quadratic pixel count for no accuracy gain.
     vision_dpi: int = 150
@@ -136,10 +136,24 @@ class Settings(BaseSettings):
         # The API key travels in the Authorization header of every request, so a plain http
         # URL sends the key in the clear. A redirect to https does not save it: the header
         # is already on the wire. Loopback stays allowed for a local Ollama or vLLM.
-        parsed = urlparse(url)
-        if parsed.scheme != 'https' and parsed.hostname not in LOOPBACK_HOSTS:
-            name = (info.field_name or '').upper()
-            raise ValueError(f'{name} must use https (got {parsed.scheme or url!r})')
+        # Do not echo the input (even via urllib's invalid port / IPv6 diagnostics).
+        name = (info.field_name or '').upper()
+        try:
+            parsed = urlparse(url)
+            port = parsed.port
+        except ValueError:
+            raise ValueError(f'{name} must be a valid provider URL') from None
+        if (
+            not parsed.hostname
+            or port == 0
+            or parsed.username is not None
+            or parsed.fragment
+            or any(c.isspace() for c in url)
+        ):
+            raise ValueError(f'{name} must be an absolute URL without credentials or fragments')
+        local_http = parsed.scheme == 'http' and parsed.hostname in LOOPBACK_HOSTS
+        if parsed.scheme != 'https' and not local_http:
+            raise ValueError(f'{name} must use https (http is allowed only on loopback)')
         return url
 
 
