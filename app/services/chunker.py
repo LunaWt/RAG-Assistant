@@ -1,7 +1,5 @@
 import re
 
-from app.config import settings
-
 # No whitespace inside, so the word-level split can never cut a marker in two.
 PAGE_MARKER = re.compile(r'<page-(\d+)/>')
 

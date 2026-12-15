@@ -123,13 +123,14 @@ class Turn:
     def ordered(self) -> list[ToolCall]:
         return [self.calls[index] for index in sorted(self.calls)]
 
-    def as_message(self) -> dict:
+    def as_message(self, *, calls: list[ToolCall] | None = None) -> dict:
         message: dict = {
             "role": "assistant",
             "content": self.raw or None,
             **({"extra_content": self.extra_content} if self.extra_content else {}),
         }
-        calls = self.ordered()
+        if calls is None:
+            calls = self.ordered()
         if calls:
             message["tool_calls"] = [
                 {
@@ -435,17 +436,20 @@ async def agent_loop(
                 yield event
 
             iterations = 0
-            while turn.ordered() and iterations < MAX_ITERATIONS:
+            while turn.calls and iterations < MAX_ITERATIONS:
                 calls = turn.ordered()
                 yield {
                     "type": "tool_start",
                     "name": [call.name for call in calls],
                     "args": [call.args or {} for call in calls],
                 }
-                messages.append(turn.as_message())
+                messages.append(turn.as_message(calls=calls))
                 # Each call reports the moment it finishes, so the UI learns which one by
                 # index; the model still receives the replies in call order.
-                seen = _seen_in(messages)
+                seen = (
+                    _seen_in(messages)
+                    if any(call.name == "search_knowledge_base" for call in calls) else None
+                )
                 pending = {
                     asyncio.create_task(run_tool(call, seen)): index
                     for index, call in enumerate(calls)
@@ -486,13 +490,14 @@ async def agent_loop(
                     yield event
                 iterations += 1
 
-            if turn.ordered():
-                messages.append(turn.as_message())
+            if turn.calls:
+                calls = turn.ordered()
+                messages.append(turn.as_message(calls=calls))
                 # Every tool_call id must be answered before the next user message,
                 # otherwise the provider rejects the whole request.
                 messages.extend(
                     tool_message(call, "Tool budget exhausted, answer without this result.")
-                    for call in turn.ordered()
+                    for call in calls
                 )
                 messages.append({
                     "role": "user",
@@ -507,9 +512,7 @@ async def agent_loop(
             if turn.raw:
                 # A call in the final turn is never run, so storing it would leave an
                 # unanswered tool_call id in the history and break every later request.
-                final = turn.as_message()
-                final.pop("tool_calls", None)
-                messages.append(final)
+                messages.append(turn.as_message(calls=[]))
             if context is not None:
                 context[:] = messages[start:]
             yield {"type": "done"}
