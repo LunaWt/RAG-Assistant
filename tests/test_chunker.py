@@ -3,6 +3,8 @@ import re
 
 from app.services.chunker import (
     chunk_with_pages,
+    extract_chunk_sections,
+    format_chunk_for_retrieval,
     page_marker,
     smart_chunk_text,
     split_page_markers,
@@ -73,3 +75,27 @@ def test_smart_chunk_text_success_word():
     text = "aaaa bbbb cccc"
     chunks = smart_chunk_text(text, chunk_size=9, overlap=0)
     assert 'bbbb' in ' '.join(chunks)
+
+def test_extract_chunk_sections_tracks_nested_headings_across_chunks():
+    chunks = [
+        "# Paper Title\n\nIntro body without subheading.",
+        "## 2 Method\n\nMethod details.",
+        "Continuation of method without heading.\n\n### 2.1 Hashing\n\nHashing intro.",
+        "More hashing text.",
+        "## 3 Results\n\nResults table.",
+    ]
+    assert extract_chunk_sections(chunks) == [
+        "Paper Title",
+        "Paper Title > 2 Method",
+        "Paper Title > 2 Method",
+        "Paper Title > 2 Method > 2.1 Hashing",
+        "Paper Title > 3 Results",
+    ]
+
+
+def test_format_chunk_for_retrieval_includes_doc_and_optional_section():
+    assert (
+        format_chunk_for_retrieval("body", "engram.pdf", "3.1 Scaling")
+        == "[Document: engram | Section: 3.1 Scaling]\nbody"
+    )
+    assert format_chunk_for_retrieval("body", "notes.txt") == "[Document: notes]\nbody"
