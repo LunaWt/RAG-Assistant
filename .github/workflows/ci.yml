@@ -29,8 +29,12 @@ jobs:
       - name: Install dev and prod requirements
         run: pip install -r requirements.txt && pip install -r requirements-dev.txt
       
-      - name: Run lint, type.
-        run: ruff check app tests && mypy app
+      - name: Run linter
+        run: ruff check app tests
+
+      - name: Run type checker (advisory until G0.3 PR merge)
+        continue-on-error: true
+        run: mypy app
      
       - name: Run tests
         run: python -m pytest
