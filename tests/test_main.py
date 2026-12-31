@@ -14,7 +14,6 @@ import chromadb
 import pytest
 import pytest_asyncio
 
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
@@ -25,7 +24,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy import select
 
-import tests.conftest
+import tests.conftest  # noqa: F401
 import app.db as db_module
 import app.main as main_module
 import app.services.agent as agent_module
@@ -792,7 +791,7 @@ async def test_chat_persists_assembled_blocks_after_done(
             'session_id': session_id
             }
     ) as response:
-        lines = [json.loads(line) async for line in response.aiter_lines()] 
+        _ = [json.loads(line) async for line in response.aiter_lines()]
 
     messages_response = await async_client.get(
             f'/sessions/{session_id}/messages'
@@ -1393,6 +1392,7 @@ async def test_user_title_stands_above_model_generated(
         f"/sessions/{session_id}",
         json={"title": "California"},
     )
+    assert set_title.status_code == 200
     get_new_title = await async_client.get('/sessions')
     assert get_new_title.json()[0]['title'] == 'California'
 
@@ -1446,7 +1446,7 @@ async def test_task_cancelled_after_deletion(
     assert delete_session.status_code == 200
     async with asyncio.timeout(2):
         await task
-    assert cancelled == True
+    assert cancelled is True
 @pytest.mark.asyncio
 async def test_orphan_messages_deleted_with_session(
     async_client: AsyncClient,
@@ -1483,6 +1483,7 @@ async def test_orphan_messages_deleted_with_session(
     delete_session = await async_client.delete(
                 f'/sessions/{session_id}',
         )
+    assert delete_session.status_code == 200
     release.set()
     await task
     async with session_factory() as db:
@@ -1612,3 +1613,10 @@ async def test_delete_cancels_background_title_before_rowid_reuse(
             "last_activity": None,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_checks_local_db(async_client: AsyncClient):
+    res = await async_client.get("/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}

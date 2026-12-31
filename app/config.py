@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     llm_proxy_url: str | None = None
     llm_timeout: float = 120.0
     llm_connect_timeout: float = 5.0
-    hf_token: str
+    hf_token: str = ''
     main_model: str = 'openrouter/free'
     summary_model: str = 'inclusionai/ling-3.0-flash-fin:free'
     # Each knowledge-base hit from a PDF brings its page images into the answer. Off for a

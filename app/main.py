@@ -10,7 +10,7 @@ from urllib.parse import unquote_plus
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, model_validator
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    Path(settings.storage_dir).mkdir(parents=True, exist_ok=True)
     await init_db()
     warmup = asyncio.create_task(asyncio.to_thread(vector_db.warm_up))
     _background_tasks.add(warmup)
@@ -131,6 +132,12 @@ def _text_page_bounds(path: Path, page_size: int) -> list[tuple[int, int]]:
             bounds.append((start, end))
             start = end
     return bounds
+
+
+@app.get("/health")
+async def health(db: AsyncSession = Depends(get_db)):
+    await db.execute(text("SELECT 1"))
+    return {"status": "ok"}
 
 
 @app.get("/documents")
@@ -317,7 +324,7 @@ def index_document(staged_path: Path, filename: str, job_id: str) -> None:
     try:
         jobs.update(job_id, status="running", stage="parsing")
         text = extract_text(
-            staged_path,
+            str(staged_path),
             on_progress=lambda done, total: jobs.update(
                 job_id, done_pages=done, total_pages=total
             ),
@@ -663,16 +670,14 @@ async def run_agent_to_queue(
 
 @app.post("/chat")
 async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
-    # A context is replayed verbatim, tool replies and page paths included, so it is taken
-    # only from the database and never from what the client sends.
-    history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
     if body.session_id is not None:
         await _cancel_session_tasks(body.session_id, include_title=False)
-        history = await load_history(body.session_id)
-        if history is None:
+        loaded = await load_history(body.session_id)
+        if loaded is None:
             raise HTTPException(
                 status_code=404, detail=f"Session not found: {body.session_id}"
             )
+        history = loaded
         retrying_last_user = (
             body.retry
             and bool(history)
@@ -700,6 +705,10 @@ async def chat_rag_bot(body: ChatRequest) -> StreamingResponse:
                 _background_tasks.add(title_task)
                 title_task.add_done_callback(_background_tasks.discard)
                 _track_task(_session_title_tasks, body.session_id, title_task)
+    else:
+        # A context is replayed verbatim, tool replies and page paths included, so it is taken
+        # only from the database and never from what the client sends.
+        history = [{k: v for k, v in m.items() if k != "context"} for m in body.history]
 
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(

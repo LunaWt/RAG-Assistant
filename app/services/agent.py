@@ -4,6 +4,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 from openai import APIConnectionError, APIStatusError
@@ -16,7 +17,7 @@ from app.services.vector_db import vector_db
 
 logger = logging.getLogger(__name__)
 
-TOOLS = {
+TOOLS: dict[str, Callable[..., Any]] = {
     "calculator": calculator,
     "search_knowledge_base": search_knowledge_base,
     "web_search": web_search,

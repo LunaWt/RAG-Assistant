@@ -133,7 +133,7 @@ class VectorDB:
             kwargs["prompt_name"] = self.query_prompt_name
         return self.model.encode([query], **kwargs).tolist()
 
-    def rag_search(self, query: str, filename: str = None) -> list[dict]:
+    def rag_search(self, query: str, filename: str | None = None) -> list[dict]:
         query_vector = self._encode_query(query)
         stage1_k = max(self.top_k, self.reranker_candidates) if self.reranker_name else self.top_k
         search_params: dict = {"query_embeddings": query_vector, "n_results": stage1_k}
