@@ -1,7 +1,5 @@
 import re
 
-from app.config import settings
-
 # No whitespace inside, so the word-level split can never cut a marker in two.
 PAGE_MARKER = re.compile(r'<page-(\d+)/>')
 
@@ -79,3 +77,39 @@ def smart_chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
         result.append(buffer)
 
     return result
+
+HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
+
+
+def extract_chunk_sections(chunks: list[str]) -> list[str]:
+    """Track active Markdown heading breadcrumbs across ordered document chunks."""
+    stack: list[tuple[int, str]] = []
+    sections: list[str] = []
+
+    def _push(level: int, title: str) -> None:
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, title))
+
+    for chunk in chunks:
+        lines = chunk.splitlines()
+        first_non_empty = next((idx for idx, ln in enumerate(lines) if ln.strip()), None)
+        start_idx = 0
+        if first_non_empty is not None:
+            m = HEADING_RE.match(lines[first_non_empty].strip())
+            if m:
+                _push(len(m.group(1)), m.group(2).strip())
+                start_idx = first_non_empty + 1
+        sections.append(" > ".join(t for _, t in stack))
+        for ln in lines[start_idx:]:
+            m = HEADING_RE.match(ln.strip())
+            if m:
+                _push(len(m.group(1)), m.group(2).strip())
+    return sections
+
+
+def format_chunk_for_retrieval(text: str, filename: str, section: str = "") -> str:
+    """Prepend [Document | Section] metadata for embedding and reranking without mutating stored text."""
+    doc_label = filename.rsplit(".", 1)[0] if "." in filename else filename
+    header = f"[Document: {doc_label} | Section: {section}]\n" if section else f"[Document: {doc_label}]\n"
+    return header + text

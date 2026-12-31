@@ -1,22 +1,40 @@
 import logging
 import threading
+from pathlib import Path
 from typing import Callable
 
 import chromadb
+import numpy as np
+from sentence_transformers import CrossEncoder, SentenceTransformer
+
 from app.config import settings
-from sentence_transformers import SentenceTransformer
-from pathlib import Path
+from app.services.chunker import extract_chunk_sections, format_chunk_for_retrieval
 
 logger = logging.getLogger(__name__)
 
 
 class VectorDB:
-    def __init__(self, path, collection_name, model_name):
+    def __init__(
+        self,
+        path,
+        collection_name,
+        model_name,
+        query_prompt_name: str | None = None,
+        reranker_name: str | None = None,
+        reranker_candidates: int = 10,
+        top_k: int = 3,
+    ):
         self.client = chromadb.PersistentClient(path=path)
         self.collection = self.client.get_or_create_collection(name=collection_name)
         self.model_name = model_name
+        self.query_prompt_name = query_prompt_name
+        self.reranker_name = reranker_name
+        self.reranker_candidates = reranker_candidates
+        self.top_k = top_k
         self._model = None
         self._model_lock = threading.Lock()
+        self._reranker = None
+        self._reranker_lock = threading.Lock()
 
     @property
     def model(self):
@@ -29,12 +47,30 @@ class VectorDB:
                     )
         return self._model
 
+    @property
+    def reranker(self):
+        """Lazy-load the Stage-2 cross-encoder reranker on first search."""
+        if self.reranker_name is None:
+            return None
+        if self._reranker is None:
+            with self._reranker_lock:
+                if self._reranker is None:
+                    self._reranker = CrossEncoder(
+                        self.reranker_name, device=settings.embedding_device
+                    )
+        return self._reranker
+
     def warm_up(self) -> None:
         """Force model load + one encode off the request path (run in background)."""
         try:
             self.model.encode(["warm up"], normalize_embeddings=True)
         except Exception:
             logger.warning("Embedder warm-up failed; it will lazy-load on first use", exc_info=True)
+        if self.reranker_name:
+            try:
+                self.reranker.predict([("warm up", "warm up")], batch_size=1)
+            except Exception:
+                logger.warning("Reranker warm-up failed; it will lazy-load on first use", exc_info=True)
 
     def add_document_to_db(
         self,
@@ -43,24 +79,32 @@ class VectorDB:
         on_progress: Callable[[int, int], None] | None = None,
         pages: list[list[int]] | None = None,
     ) -> None:
-
         ids = [f"{filename}_chunk_{i}" for i in range(len(chunks))]
         new_ids = set(ids)
+        sections = extract_chunk_sections(chunks)
+        enriched = [
+            format_chunk_for_retrieval(chunk, filename, section)
+            for chunk, section in zip(chunks, sections)
+        ]
 
         batch = max(1, settings.embedding_batch_size)
         embeddings: list[list[float]] = []
-        for start in range(0, len(chunks), batch):
+        for start in range(0, len(enriched), batch):
             vectors = self.model.encode(
-                chunks[start : start + batch], normalize_embeddings=True
+                enriched[start : start + batch], normalize_embeddings=True
             ).tolist()
             embeddings.extend(vectors)
             if on_progress:
                 on_progress(len(embeddings), len(chunks))
 
-        # Chroma refuses an empty list as a metadata value, so a chunk with no pages has no key.
+        # Chroma refuses an empty list as a metadata value, so absent fields are omitted.
         metadatas = [
-            {"source": filename, **({"pages": chunk_pages} if chunk_pages else {})}
-            for chunk_pages in (pages or [[]] * len(chunks))
+            {
+                "source": filename,
+                **({"pages": chunk_pages} if chunk_pages else {}),
+                **({"section": section} if section else {}),
+            }
+            for chunk_pages, section in zip(pages or [[]] * len(chunks), sections)
         ]
 
         self.collection.upsert(
@@ -83,23 +127,52 @@ class VectorDB:
 
         logger.info("Indexed %d chunks of %s", len(chunks), filename)
 
-    def rag_search(self, query: str, filename: str = None) -> list[dict]:
-        query_vector = self.model.encode([query], normalize_embeddings=True).tolist()
-        search_params = {"query_embeddings": query_vector, "n_results": 3}
+    def _encode_query(self, query: str) -> list[list[float]]:
+        kwargs: dict = {"normalize_embeddings": True}
+        if self.query_prompt_name:
+            kwargs["prompt_name"] = self.query_prompt_name
+        return self.model.encode([query], **kwargs).tolist()
+
+    def rag_search(self, query: str, filename: str | None = None) -> list[dict]:
+        query_vector = self._encode_query(query)
+        stage1_k = max(self.top_k, self.reranker_candidates) if self.reranker_name else self.top_k
+        search_params: dict = {"query_embeddings": query_vector, "n_results": stage1_k}
         if filename:
             search_params["where"] = {"source": filename}
 
         results = self.collection.query(**search_params)
-        return [
+        candidates = [
             {
                 "text": text,
                 "source": metadata["source"],
                 "chunk": int(chunk_id.rsplit("_chunk_", 1)[1]),
                 "pages": metadata.get("pages", []),
+                "_section": metadata.get("section", ""),
             }
             for chunk_id, text, metadata in zip(
                 results["ids"][0], results["documents"][0], results["metadatas"][0]
             )
+        ]
+
+        if self.reranker_name and len(candidates) > 1:
+            pairs = [
+                (query, format_chunk_for_retrieval(c["text"], c["source"], c["_section"]))
+                for c in candidates
+            ]
+            scores = self.reranker.predict(pairs, batch_size=settings.reranker_batch_size)
+            order = np.argsort(-np.asarray(scores), kind="stable")[: self.top_k]
+            candidates = [candidates[int(i)] for i in order]
+        else:
+            candidates = candidates[: self.top_k]
+
+        return [
+            {
+                "text": c["text"],
+                "source": c["source"],
+                "chunk": c["chunk"],
+                "pages": c["pages"],
+            }
+            for c in candidates
         ]
 
     def list_sources(self) -> list[str]:
@@ -170,4 +243,8 @@ vector_db = VectorDB(
     path=str(Path(settings.storage_dir) / "chroma"),
     collection_name="rag_documents",
     model_name=settings.embedding_model,
+    query_prompt_name=settings.embedding_query_prompt_name,
+    reranker_name=settings.reranker_model,
+    reranker_candidates=settings.reranker_candidates,
+    top_k=settings.rag_top_k,
 )

@@ -7,9 +7,9 @@ tone_instructions: >
 reviews:
   profile: assertive
   high_level_summary: true
-  review_status: true
+  review_status: false
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
   path_filters:
     - "!**/package-lock.json"

@@ -83,7 +83,7 @@ async def init_db() -> None:
         }
         for (table, column), ddl in added.items():
             columns = await conn.run_sync(
-                lambda sync: {c["name"] for c in inspect(sync).get_columns(table)}
+                lambda sync, t=table: {c["name"] for c in inspect(sync).get_columns(t)}
             )
             if column not in columns:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))

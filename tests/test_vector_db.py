@@ -170,3 +170,64 @@ def test_rag_search_ranks_matching_documents_and_filters_filename(
     assert vector_db.rag_search("California", filename="food.pdf") == [
         {"text": "Apple nutrition", "source": "food.pdf", "chunk": 0, "pages": []}
     ]
+
+def test_rag_search_passes_query_prompt_and_reranks_with_section_headers(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    fake_client = chromadb.EphemeralClient()
+    monkeypatch.setattr(
+        vector_db_module.chromadb,
+        "PersistentClient",
+        lambda path: fake_client,
+    )
+
+    recorded_encode_calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    class RecordingEmbedder(FakeEmbeddingModel):
+        def encode(
+            self, texts, normalize_embeddings: bool = True, **kwargs: Any
+        ):
+            text_list = list(texts)
+            recorded_encode_calls.append((text_list, kwargs))
+            return super().encode(text_list, normalize_embeddings=normalize_embeddings)
+
+    recorded_pairs: list[tuple[str, str]] = []
+
+    class FakeReranker:
+        def predict(self, pairs, batch_size: int = 2):
+            recorded_pairs.extend(pairs)
+            # Prefer the chunk mentioning "target" regardless of Stage-1 dense order
+            return [10.0 if "target" in doc else 1.0 for _, doc in pairs]
+
+    database = vector_db_module.VectorDB(
+        path="unused",
+        collection_name=f"rag_test_{request.node.name}",
+        model_name="test_model",
+        query_prompt_name="web_search_query",
+        reranker_name="fake-reranker",
+        reranker_candidates=10,
+        top_k=2,
+    )
+    database._model = RecordingEmbedder()
+    database._reranker = FakeReranker()
+
+    database.add_document_to_db(
+        [
+            "# Guide\n\nCalifornia intro",
+            "## Details\n\nCalifornia details",
+            "Neural target fact",
+        ],
+        "manual.pdf",
+    )
+    # Clean raw text stays in stored documents; headers only enrich embeddings & reranker input
+    assert database.preview_chunks("manual.pdf", limit=1) == ["# Guide\n\nCalifornia intro"]
+    assert recorded_encode_calls[0][0][0].startswith("[Document: manual | Section: Guide]\n")
+
+    results = database.rag_search("California")
+    assert recorded_encode_calls[-1][1] == {"prompt_name": "web_search_query"}
+    assert len(results) == 2
+    assert results[0]["text"] == "Neural target fact"
+    assert results[0]["chunk"] == 2
+    assert any("[Document: manual | Section: Guide > Details]" in doc for _, doc in recorded_pairs)
+    assert all(set(r.keys()) == {"text", "source", "chunk", "pages"} for r in results)

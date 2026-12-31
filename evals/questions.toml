@@ -20,15 +20,15 @@ answer = "Key points: (1) with the module switched off, factual-knowledge tasks 
 
 [[question.evidence]]
 doc = "engram"
-quotes = ['''retaining only $29\!-\!44\%$ of the original performance''', '''TriviaQA-ZH (44%), PopQA (44%), TriviaQA (29%)''', '''Factual knowledge relies heavily on''']
+quotes = ['''retaining only 29–44% of the original performance''', '''TriviaQA-ZH 44% PopQA 44% TriviaQA 29%''', '''Factual knowledge relies heavily on''']
 
 [[question.evidence]]
 doc = "engram"
-quotes = ['''retaining $81\!-\!93\%$ (e.g., C3 at $93\%$)''', '''C3 (93%), RACE-Middle (89%), RACE-High (84%)''', '''reading comprehension is largely preserved by the backbone''']
+quotes = ['''retaining 81–93% (e.g., C3 at 93%)''', '''reading comprehension is largely preserved by the backbone''']
 
 [[question.evidence]]
 doc = "engram"
-quotes = ['''Engram-27B consistently improves over the iso-parameter and iso-FLOPs MoE-27B baseline''', '''MMLU: $+3.0$, MMLU-Pro: $+1.8$, CMMLU: $+4.0$''']
+quotes = ['''Engram-27B consistently improves over the iso-parameter and iso-FLOPs MoE-27B baseline''', '''MMLU: +3.4; CMMLU: +4.0; MMLU-Pro: +1.8''']
 
 [[question]]
 id = "q03"
@@ -52,7 +52,7 @@ answer = "Key points: (1) yes, pretraining loss is essentially the same (differe
 
 [[question.evidence]]
 doc = "nexus"
-quotes = ['''showing an immaterial difference of 0.004 compared to the baseline''', '''Nexus achieves a negligible $0.004$ reduction in pretraining loss''']
+quotes = ['''showing an immaterial difference of 0.004 compared to the baseline''', '''Nexus achieves a negligible 0.004 reduction in pretraining loss''']
 
 [[question.evidence]]
 doc = "nexus"
@@ -78,7 +78,7 @@ answer = "Key points: barely at all. With a 100B-parameter table offloaded to ho
 
 [[question.evidence]]
 doc = "engram"
-quotes = ['''throughput penalty, peaking at only $2.8\%$ on the 8B backbone''', '''offloading a 100B-parameter table to host memory incurs negligible overhead ($<3\%$)''', '''| 8B-Dense | Baseline<br>+ 100B Engram (CPU Offload) | 6,315.52<br>6,140.02 |''']
+quotes = ['''throughput penalty, peaking at only 2.8% on the 8B backbone''', '''offloading a 100B-parameter table to host memory incurs negligible overhead (< 3%)''', '''| 8B-Dense | Baseline | 6,315.52 |''']
 
 [[question]]
 id = "q08"
@@ -102,11 +102,11 @@ answer = "Key points: (1) decoding: up to about 6x faster per output token at 1M
 
 [[question.evidence]]
 doc = "kimi_linear"
-quotes = ['''achieving up to $6\times$ decoding throughput for a 1M context''', '''Kimi Linear is $6\times$ faster than full attention''', '''4K 128K 256K 512K 1M Decoding Length 6.3x 5.7x 4.8x''']
+quotes = ['''achieving up to 6× decoding throughput for a 1M context''', '''Kimi Linear is $6\times$ faster than full attention''', '''4K 128K 256K 512K 1M Decoding Length 4.8× 5.7× 6.3× (b)''']
 
 [[question.evidence]]
 doc = "kimi_linear"
-quotes = ['''outperforming MLA by a factor of 2.3 for 512k sequences and 2.9 for 1M sequences''', '''Prefilling Length for MLA, GDN-H, and Kimi Linear from 4K to 1M, with annotations 2.3× and 2.9×''']
+quotes = ['''outperforming MLA by a factor of 2.3 for 512k sequences and 2.9 for 1M sequences''', '''4K 128K 256K 512K 1M Prefilling Length 2.3× Latency (s) 2.9× (a)''']
 
 [[question]]
 id = "q10"
@@ -142,3 +142,399 @@ id = "q12"
 split = "test"
 text = "сколько gpu-часов ушло на претрейн engram-27b и на каком железе его обучали?"
 answer = "Not answerable: the Engram paper gives training tokens (262B) and relative FLOPs but no GPU-hours, wall-clock time or training cluster. Tempting wrong answer: 'NVIDIA H800', which is only the hardware of the inference throughput test (Table 4), not training."
+
+[[question]]
+id = "q13"
+split = "dev"
+text = "Что такое U-shaped scaling law в Engram и какой оптимальный trade-off между compute (MoE) и статичной памятью?"
+answer = "Key points: (1) keeping total and activated parameters fixed, varying the sparse budget split rho between MoE experts and Engram memory produces a U-shaped validation loss curve; (2) pure MoE (rho=100%) is suboptimal — reallocating roughly 20-25% of sparse parameters to Engram (rho ~ 75-80%) gives the best validation loss across regimes."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''Figure 3 (left) reveals a consistent U-shaped relationship between''', '''we uncover a U-shaped scaling law that optimizes the trade-off between neural computation (MoE) and static memory (Engram)''']
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''reallocating roughly 20%–25% of the sparse parameter budget to Engram yields the best performance''', '''the location of this optimum is stable across regimes''']
+
+[[question]]
+id = "q14"
+split = "dev"
+text = "Каким образом Engram работает за O(1) и не замедляет вычисления при огромной таблице памяти?"
+answer = "Key points: (1) local N-gram context indexes a massive embedding table via deterministic multi-head hashing for constant-time O(1) lookup, retrieving a fixed number of slots per token regardless of table size; (2) because addressing is deterministic from input tokens, embeddings can be prefetched asynchronously from host memory with negligible overhead."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''local context serves as a key to index a massive embedding table via constant-time O(1) lookups''', '''only a constant number of slots are retrieved per token, so scaling the number of embedding slots increases''']
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''its deterministic addressing enables runtime prefetching from host memory, incurring negligible overhead''']
+
+[[question]]
+id = "q15"
+split = "test"
+text = "Какие бенчмарки улучшил Engram-27B и насколько относительно baseline без Engram?"
+answer = "Key points: compared to iso-parameter/iso-FLOPs MoE-27B baseline, Engram-27B improves knowledge tasks (MMLU +3.4, CMMLU +4.0, MMLU-Pro +1.8), general reasoning (BBH +5.0, ARC-Challenge +3.7, DROP +3.3), and code/math (HumanEval +3.0, MATH +2.4, GSM8K +2.2)."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''MMLU: +3.4; CMMLU: +4.0; MMLU-Pro: +1.8''']
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''BBH: +5.0; ARC-Challenge: +3.7; DROP: +3.3''', '''HumanEval: +3.0; MATH: +2.4; GSM8K: +2.2''']
+
+[[question]]
+id = "q16"
+split = "dev"
+text = "Из каких основных шагов состоит архитектура Engram и как они борются с раздуванием словаря и коллизиями N-грамм?"
+answer = "Key points: (1) core phases are tokenizer compression, multi-head hashing of suffix N-grams, context-aware gating, and multi-branch integration; (2) tokenizer compression collapses equivalent tokens (NFKC/lowercasing), cutting effective vocabulary size by 23%; (3) multi-head hashing maps combinatorial N-grams into fixed prime-sized tables."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''achieves a 23% reduction in the effective vocabulary size for a 128k tokenizer''', '''collapses raw token IDs into canonical identifiers based on normalized textual equivalence''']
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''Directly parameterizing the combinatorial space of all possible $N$-grams is intractable''']
+
+[[question]]
+id = "q17"
+split = "dev"
+text = "Насколько HySparse2 сокращает prefill FLOPs на 1M токенов по сравнению с обычным HySparse и Hybrid SWA, и не уступает ли он на длинном контексте?"
+answer = "Key points: (1) at 1M tokens, HySparse2 cuts prefill FLOPs by 2.92x vs HySparse and 5.02x vs Hybrid SWA alongside a smaller KV cache; (2) on long-context tasks it beats both baselines — improving RULER by 5.88 and NoLiMa by 9.49 over HySparse, with lower AgentPPL and LongPPL up to 256k."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''At 1M tokens, our analysis shows $2.92\times$ and $5.02\times$ reductions in prefill FLOPs relative to HySparse and Hybrid SWA''']
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''the highest RULER and NoLiMa scores, improving over HySparse by 5.88 and 9.49 points''', '''achieves lower AgentPPL and LongPPL than both baselines at all evaluated lengths up to 256k''']
+
+[[question]]
+id = "q18"
+split = "test"
+text = "Как устроена дисагрегация prefill и decode в HySparse2 и почему на prefill-узле хватает половины слоёв?"
+answer = "Key points: under prefill-decode disaggregation, the prefill node hosts only the self-decoder and KV Bridging projections (first 25 of 49 layers), cutting prefill node memory nearly in half; it computes cross-decoder full-attention KV caches and transfers them to decode nodes because projected KV caches are smaller than hidden states."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''the HySparse2 prefill node hosts only the self-decoder and the KV Bridging projections''', '''requires deploying only the first 25 layers, cutting the memory requirement of the prefill node by nearly half''']
+
+[[question]]
+id = "q19"
+split = "dev"
+text = "Какую разницу в архитектуре привносит HySparse2 относительно оригинального HySparse?"
+answer = "Key points: (1) outer level adds two-level KV sharing with full-attention-only KV Bridging between a YOCO-style self-decoder (hybrid SWA) and cross-decoder (hybrid sparse); (2) inner level refines KV Reuse by switching block-level sparsity to token-level top-k selection and removing the separate SWA branch in sparse layers (forcing a recent local window into sparse selection instead)."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''At the outer level, **KV Bridging** adopts a YOCO-style self-decoder and cross-decoder structure, but bridges only full-attention layers''']
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''HySparse2 makes two key refinements to HySparse: adopting token-level sparse selection and removing the separate SWA branch''']
+
+[[question]]
+id = "q20"
+split = "test"
+text = "Какая точная формула вычисления K, V и Q в cross-decoder слоях HySparse2 через KV Bridging?"
+answer = "Key points: cross-decoder full-attention layer j computes K_j^cross = Proj_j^K(H_i^self) and V_j^cross = Proj_j^V(H_i^self) from paired self-decoder full-attention hidden states H_i^self, while Q_j^cross = Proj_j^Q(H_j^cross) uses its own hidden states."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''\mathbf{K}_j^{\text{cross}} = \text{Proj}_j^K(\mathbf{H}_i^{\text{self}}), \quad \mathbf{V}_j^{\text{cross}} = \text{Proj}_j^V(\mathbf{H}_i^{\text{self}})''']
+
+[[question]]
+id = "q21"
+split = "dev"
+text = "Какую геометрическую проблему претрейна обсуждает Nexus по сравнению с обычной минимизацией усреднённого лосса в AdamW?"
+answer = "Key points: standard pretraining minimizes the averaged loss across K heterogeneous data sources, which can settle on a minimizer of the summed loss rather than a common minimizer close to every individual source's optimum — hurting OOD/downstream generalization."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''Does the model converge to a common minimizer across all data sources $\mathcal{L}_k$, or does it merely find a minimizer of the summed loss''']
+
+[[question]]
+id = "q22"
+split = "test"
+text = "Каким алгоритмом и формулой определяется шаг Nexus — как устроен его внутренний цикл и псевдоградиент?"
+answer = "Key points: Nexus uses a dual-loop algorithm: starting from theta_{t,0} = theta_{t-1}, the inner loop runs K steps of Normalized SGD on sampled data sources (theta_{t,m} = theta_{t,m-1} - gamma * g / ||g||_2), then computes the Nexus pseudo-gradient g_hat_t = theta_{t,0} - theta_{t,K} and passes it to the outer optimizer (e.g. AdamW or Muon)."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''\theta_{t,m} \leftarrow \theta_{t,m-1} - \gamma \cdot \frac{g}{\|g\|_2}''', '''$\hat{g}_t \leftarrow \theta_{t,0} - \theta_{t,K}$ {Compute Nexus pseudo-gradient}''']
+
+[[question]]
+id = "q23"
+split = "test"
+text = "Зачем вообще нужен Nexus, если есть Muon с ортогонализацией — чем их пути улучшения downstream отличаются?"
+answer = "Key points: (1) Muon improves downstream (+2.3% avg) primarily by driving pretraining loss down (-0.029) and has no superior implicit bias — its downstream-vs-pretraining-loss curve overlaps Adam; (2) Nexus achieves +3.2% downstream gain with a negligible 0.004 pretraining loss drop, via a distinct implicit bias toward common minima (and can wrap Muon as outer optimizer)."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''while Muon's downstream improvements rely primarily on achieving a lower pretraining loss, the gains from Nexus stem from its implicit bias''']
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''despite its orthogonalization mechanism, Muon seems not to introduce a favorable implicit bias for downstream generalization''']
+
+[[question]]
+id = "q24"
+split = "dev"
+text = "how does kimi delta attention (KDA) differ from gated deltanet, and what is its state update equation?"
+answer = "Key points: (1) KDA replaces GDN's scalar decay gate with a fine-grained diagonalized decay gate Diag(alpha_t); (2) state update is S_t = (I - beta_t k_t k_t^T) Diag(alpha_t) S_{t-1} + beta_t k_t v_t^T, output o_t = S_t^T q_t."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''refines GDN's scalar decay by introducing a fine-grained diagonalized gate $\text{Diag}(\alpha_t)$''']
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''\mathbf{S}_t = \left(\mathbf{I} - \beta_t \mathbf{k}_t \mathbf{k}_t^\top\right) \text{Diag}\left(\alpha_t\right) \mathbf{S}_{t-1} + \beta_t \mathbf{k}_t \mathbf{v}_t^\top''']
+
+[[question]]
+id = "q25"
+split = "dev"
+text = "why does kimi linear use NoPE on its full attention (MLA) layers instead of RoPE?"
+answer = "Key points: applying NoPE to MLA layers delegates positional encoding and recency bias entirely to the KDA layers, improves long-context performance over RoPE, and lets MLA convert cleanly to pure Multi-Query Attention."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''delegates the entire responsibility for encoding positional information and recency bias''', '''NoPE enables their conversion to the highly-efficient pure Multi-Query Attention''']
+
+[[question]]
+id = "q26"
+split = "test"
+text = "how much KV cache memory does kimi linear save and what compute efficiency gain did its scaling law show over MLA?"
+answer = "Key points: (1) Kimi Linear reduces KV-cache usage by up to 75% on long sequences; (2) in Chinchilla-style scaling law experiments it achieves ~1.16x computational efficiency compared to MLA baselines."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''reducing KV cache usage by up to 75% and achieving up to 6× decoding throughput''']
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''Kimi Linear achieves $\sim 1.16\times$ computational efficiency compared to the MLA baselines''']
+
+[[question]]
+id = "q27"
+split = "test"
+text = "какой output gate оказался лучше в абляциях Kimi Linear — Sigmoid, Swish или без гейта?"
+answer = "Key points: Sigmoid output gating performs best; removing the gate degrades performance, and Swish gating performs substantially worse than Sigmoid."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''the swish gate adopted by [111] performs substantially worse than Sigmoid''']
+
+[[question]]
+id = "q28"
+split = "dev"
+text = "in hysparse2's ablation, how much did token-level sparse selection improve RULER-v2 and MRCR-v2 over block-level sparsity?"
+answer = "Key points: in Table 3 (<=32k long context), token-level selection improved RULER-v2 from 49.56 to 56.13 and MRCR-v2 (2-needle) from 12.94 to 21.08 (and GraphWalks from 29.38 to 34.92)."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''| RULER-v2 | 49.56 | **56.13** |''', '''| MRCR-v2 (2-needle) | 12.94 | **21.08** |''']
+
+[[question]]
+id = "q29"
+split = "test"
+text = "why do the engram authors argue that adding a lookup table acts like increasing the model's effective depth?"
+answer = "Key points: standard LLMs spend multiple early Attention/FFN layers composing features to recognize static entities (e.g. 'Diana, Princess of Wales'); explicit O(1) lookup relieves early layers of this reconstruction, mimicking extra depth (validated via LogitLens and CKA)."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''Engram effectively mimics an increase in model depth by relieving the model of the early stages of feature composition''']
+
+[[question]]
+id = "q30"
+split = "dev"
+text = "какой размер батча и learning rate использовали авторы HySparse2 при дообучении на 100B токенов, если считать в GPU-часах на H100?"
+answer = "Unanswerable: the HySparse2 paper mentions a ~100B-token light post-training stage but does not report H100 GPU-hours or those post-training batch size / learning rate details."
+
+[[question]]
+id = "q31"
+split = "test"
+text = "how does kimi linear perform when combined with the nexus optimizer on 48B pretraining?"
+answer = "Unanswerable: Kimi Linear was trained with the Muon optimizer and is never evaluated with Nexus in the corpus."
+
+[[question]]
+id = "q32"
+split = "test"
+text = "сравнивали ли авторы Engram свою таблицу поиска напрямую с HySparse2 на длинном контексте 256k?"
+answer = "Unanswerable: Engram and HySparse2 are separate papers and Engram does not compare against HySparse2."
+
+[[question]]
+id = "q33"
+split = "dev"
+text = "как в Engram работает context-aware gating — что выступает в роли Query, Key и Value?"
+answer = "Key points: to resolve static hash collisions and polysemy, Engram uses the current hidden state h_t (global context) as dynamic Query, while the retrieved static embedding e_t is projected into both Key (W_K e_t) and Value (W_V e_t)."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''we utilize the current hidden state $\mathbf{h}_t$—which has aggregated global context via preceding attention layers—as a dynamic Query''']
+
+[[question]]
+id = "q34"
+split = "test"
+text = "how does Engram integrate with a multi-branch residual architecture?"
+answer = "Key points: the default backbone expands the residual stream into M parallel branches modulated by learnable connection weights; Engram adapts via a parameter-sharing strategy to balance efficiency and expressivity."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''expansion of the residual stream into $M$ parallel branches, where information flow is modulated by learnable connection weights''']
+
+[[question]]
+id = "q35"
+split = "dev"
+text = "в эксперименте Infinite Memory Regime в Engram до скольких слотов и миллиардов параметров масштабировали таблицу, и с каким baseline сравнивали?"
+answer = "Key points: on a fixed 3B-total / 568M-active MoE backbone trained for 100B tokens, they swept memory slots M from 2.58e5 to 1.0e7 (up to ~13B added parameters) and compared against OverEncoding."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''sweep the number of slots $M$ from $2.58 \times 10^5$ to $1.0 \times 10^7$ (adding up to $\approx 13$ billion parameters)''', '''we compare against OverEncoding (Huang et al., 2025a)''']
+
+[[question]]
+id = "q36"
+split = "test"
+text = "how much did Engram improve Multi-Query NIAH long-context retrieval?"
+answer = "Key points: Engram boosted Multi-Query NIAH from 84.2 to 97.0."
+
+[[question.evidence]]
+doc = "engram"
+quotes = ['''substantially boosting long-context retrieval (e.g., Multi-Query NIAH: 84.2 → 97.0)''']
+
+[[question]]
+id = "q37"
+split = "dev"
+text = "зачем в HySparse2 всё-таки оставляют немного full-attention слоёв вместо полного отказа от них?"
+answer = "Key points: full-attention layers preserve model quality and act as oracle indexers whose exact attention scores select tokens for subsequent sparse layers, enabling native end-to-end training without a separate distilled indexer."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''These full-attention layers also serve as indexers, using exact attention scores to provide oracle token selection for subsequent sparse layers''']
+
+[[question]]
+id = "q38"
+split = "test"
+text = "how much KV-cache memory does HySparse2 use at 1M tokens with FP8 KV-cache compared to HySparse?"
+answer = "Key points: at 1M tokens on the 80B-A3B model with FP8 KV-cache storage, HySparse2 uses 2.69 GB compared to 6.72 GB for HySparse."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''The KV cache of HySparse2 occupies only 2.69 GB, compared with 6.72 GB''']
+
+[[question]]
+id = "q39"
+split = "dev"
+text = "в абляции Local Window у HySparse2 какие три варианта локального контекста сравнивали в sparse-слоях?"
+answer = "Key points: they compared (1) a separate gated 128-token SWA branch (Gated SWA), (2) removing the separate SWA branch (No SWA), and (3) forcing the most recent 128 tokens into sparse selection (Forced SWA)."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''a separate gated 128-token SWA branch (**Gated SWA**), removing the separate SWA branch (**No SWA**), and forcing the most recent 128 tokens''']
+
+[[question]]
+id = "q40"
+split = "test"
+text = "does HySparse2 support speculative decoding during pretraining or post-training?"
+answer = "Key points: during pretraining HySparse2 uses a single MTP layer conditioned on hidden states at the self-decoder/cross-decoder boundary; during post-training it can be replaced by a larger DFlash-style drafter conditioned on the same hidden states."
+
+[[question.evidence]]
+doc = "hysparse2"
+quotes = ['''HySparse2 uses a single MTP layer conditioned on the hidden states at the self-decoder/cross-decoder boundary''']
+
+[[question]]
+id = "q41"
+split = "dev"
+text = "почему стандартный Algorithm 1 из статьи Nexus тяжело применять напрямую к большому претрейну, и как авторы его адаптировали?"
+answer = "Key points: Algorithm 1 requires computing gradients over every data source (K > 50 in pretraining) for a single outer step, distorting effective batch size and hyperparameter transfer; Algorithm 2 adapts it to a standard gradient accumulation workflow."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''Algorithm 1 requires computing gradients for every data source to perform a single effective outer update''', '''standard pretraining can be viewed as a gradient accumulation workflow''']
+
+[[question]]
+id = "q42"
+split = "test"
+text = "why do the Nexus authors argue that Nexus acts like a dynamic data mixture?"
+answer = "Key points: because Nexus encourages gradient similarity across domains, optimizing a sample-dense domain also decreases loss on sample-sparse or harder-to-learn domains without manual reweighting."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''optimizing a sample-dense domain implicitly optimizes sample-sparse domains. Therefore, we conjecture that Nexus acts like a dynamic data mixture''']
+
+[[question]]
+id = "q43"
+split = "dev"
+text = "проверяли ли авторы Nexus, сохраняется ли эффект при замене WSD learning rate scheduler на обычный Cosine?"
+answer = "Key points: yes, they replaced the default Warmup-Stable-Decay (WSD) scheduler with standard Cosine annealing on the 3B model keeping everything else identical, and the same-pretraining-loss / better-downstream effect held."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''We conduct an ablation study by replacing the default WSD scheduler with a standard Cosine learning rate scheduler''']
+
+[[question]]
+id = "q44"
+split = "test"
+text = "how does Nexus's implicit bias behave as model size and compute scale up?"
+answer = "Key points: the authors hypothesize and test across five model sizes that implicit regularization becomes more prominent with greater overparameterization and extended compute, amplifying downstream generalization gains."
+
+[[question.evidence]]
+doc = "nexus"
+quotes = ['''the role of implicit regularization becomes increasingly prominent with greater overparameterization and extended computational budgets''']
+
+[[question]]
+id = "q45"
+split = "dev"
+text = "почему в Kimi Linear выбрали чередование целых слоёв (layerwise hybrid), а не смешивание голов внутри одного слоя (headwise)?"
+answer = "Key points: they chose a layerwise hybrid (alternating entire layers in a 3:1 KDA:MLA ratio) over headwise mixing for superior infrastructure simplicity and training stability."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''we chose a layerwise approach (alternating entire layers) over a headwise one (mixing heads within layers) for its superior infrastructure simplicity and training stability''']
+
+[[question]]
+id = "q46"
+split = "test"
+text = "how many total and activated parameters does the pretrained Kimi Linear MoE model have?"
+answer = "Key points: Kimi Linear was pretrained as an MoE model with 3B activated parameters and 48B total parameters."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''We pretrain a Kimi Linear model with 3B activated parameters and 48B total parameters''']
+
+[[question]]
+id = "q47"
+split = "dev"
+text = "какое представление матриц используют в chunkwise алгоритме Kimi Delta Attention для упаковки серии rank-1 обновлений?"
+answer = "Key points: they use the WY representation (following Comba's formulation) to pack a series of rank-1 updates into a single compact representation."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''typically employed to pack a series rank-1 updates into a single compact representation''']
+
+[[question]]
+id = "q48"
+split = "test"
+text = "on what model size and sequence lengths were the synthetic tests (like Palindrome) run in Kimi Linear?"
+answer = "Key points: synthetic tests used a 2-layer, 2-head model with head dimension 128 trained up to 20,000 steps across sequence lengths from 256 to 2,048 tokens (and convergence speed at 1,024)."
+
+[[question.evidence]]
+doc = "kimi_linear"
+quotes = ['''we adopt a consistent model configuration of 2 layers with 2 attention heads, each having a head dimension of 128''']
+
+[[question]]
+id = "q49"
+split = "dev"
+text = "какую точность показал Nexus-оптимизатор на бенчмарке SWE-bench Verified для 70B модели?"
+answer = "Unanswerable: the Nexus paper does not evaluate a 70B model or report SWE-bench Verified scores."
+
+[[question]]
+id = "q50"
+split = "test"
+text = "what int4 quantization speedups did Kimi Linear achieve on Apple Silicon M4 Max?"
+answer = "Unanswerable: the Kimi Linear paper does not benchmark int4 quantization on Apple Silicon M4 Max."

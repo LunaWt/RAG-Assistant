@@ -15,3 +15,9 @@ def test_remote_http_base_url_is_rejected():
 def test_loopback_http_base_url_is_allowed():
     url = "http://127.0.0.1:11434/v1"
     assert Settings(**CREDENTIALS, llm_base_url=url).llm_base_url == url
+
+
+def test_hf_token_is_optional(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    cfg = Settings(_env_file=None, llm_api_key="key")
+    assert cfg.hf_token == ""

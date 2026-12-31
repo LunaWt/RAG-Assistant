@@ -1,0 +1,39 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rag-assistant_backend:1.0
+    container_name: assistant-api
+    env_file:
+      - .env
+    environment:
+      - EMBEDDING_DEVICE=cpu
+    volumes:
+      - HF_HOME:/rag-assistant/hf_cache/
+      - STORAGE_DIR:/rag-assistant/app/storage/
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://127.0.0.1:8000/health', timeout=5).raise_for_status()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  web:
+    build:
+      context: ./frontend/
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8080:80"
+    image: rag_assistant_web:1.0
+    container_name: assistant-web
+    depends_on:
+      api:
+        condition: service_healthy
+
+
+
+
+volumes:
+  HF_HOME:
+  STORAGE_DIR:

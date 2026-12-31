@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     llm_proxy_url: str | None = None
     llm_timeout: float = 120.0
     llm_connect_timeout: float = 5.0
-    hf_token: str
+    hf_token: str = ''
     main_model: str = 'openrouter/free'
     summary_model: str = 'inclusionai/ling-3.0-flash-fin:free'
     # Each knowledge-base hit from a PDF brings its page images into the answer. Off for a
@@ -122,10 +122,15 @@ class Settings(BaseSettings):
     ## RAG
     chunk_size: int = 3000
     overlap: int = 300
-    embedding_model: str = "BAAI/bge-m3"
+    embedding_model: str = "microsoft/harrier-oss-v1-0.6b"
+    embedding_query_prompt_name: str | None = "web_search_query"
     embedding_device: str | None = None
-    embedding_batch_size: int = 16
+    embedding_batch_size: int = 2
     dimension: int = 1024
+    reranker_model: str | None = "nlpai-lab/LAMAR-600m"
+    reranker_candidates: int = 10
+    reranker_batch_size: int = 2
+    rag_top_k: int = 3
 
     ## STORAGE
     storage_dir: str = 'app/storage'
